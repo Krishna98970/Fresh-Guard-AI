@@ -1,5 +1,4 @@
 import codecs
-import io
 import pickle
 from pathlib import Path
 from typing import Any
@@ -60,7 +59,10 @@ class FruitFreshnessCNN(nn.Module):
         if len(weights) != len(expected_shapes) or [weight.shape for weight in weights] != expected_shapes:
             raise ValueError('CNN checkpoint weight shapes do not match the configured architecture')
 
-        tensors = [torch.from_numpy(weight.copy()) for weight in weights]
+        tensors = [
+            torch.from_numpy(weight if weight.flags.writeable else weight.copy())
+            for weight in weights
+        ]
         converted = {
             'features.0.weight': tensors[0].permute(3, 2, 0, 1),
             'features.0.bias': tensors[1],
@@ -81,7 +83,8 @@ def load_fruit_checkpoint(path: Path) -> dict[str, Any]:
         pickle_path = f'{path.stem}/data.pkl'
         if pickle_path not in archive.namelist():
             raise ValueError('Produce checkpoint is missing its data.pkl record')
-        checkpoint = _CheckpointUnpickler(io.BytesIO(archive.read(pickle_path))).load()
+        with archive.open(pickle_path) as source:
+            checkpoint = _CheckpointUnpickler(source).load()
     if not isinstance(checkpoint, dict):
         raise ValueError('Produce checkpoint must contain a dictionary')
     class_names = checkpoint.get('class_names')

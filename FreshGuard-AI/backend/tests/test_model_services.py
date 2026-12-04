@@ -1,3 +1,7 @@
+import pickle
+from zipfile import ZipFile
+
+import numpy as np
 import torch
 from PIL import Image
 from torch import Tensor, nn
@@ -51,3 +55,21 @@ def test_inspection_service_uses_produce_classifier(tmp_path, monkeypatch):
     monkeypatch.setattr(inspection_service, 'predict_freshness', lambda _: {'model': 'produce'})
 
     assert inspection_service.inspect_image(image_path) == {'model': 'produce'}
+
+
+def test_load_fruit_checkpoint_reads_numpy_weights_from_zip(tmp_path):
+    checkpoint_path = tmp_path / 'sample.pt'
+    expected = {
+        'class_names': [
+            'freshapples', 'freshbanana', 'freshoranges',
+            'rottenapples', 'rottenbanana', 'rottenoranges',
+        ],
+        'state_dict': [np.array([[1.0, 2.0]], dtype=np.float32)],
+    }
+    with ZipFile(checkpoint_path, 'w') as archive:
+        archive.writestr('sample/data.pkl', pickle.dumps(expected, protocol=4))
+
+    loaded = model1_service.load_fruit_checkpoint(checkpoint_path)
+
+    assert loaded['class_names'] == expected['class_names']
+    assert np.array_equal(loaded['state_dict'][0], expected['state_dict'][0])
