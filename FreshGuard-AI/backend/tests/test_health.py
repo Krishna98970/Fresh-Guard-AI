@@ -5,6 +5,7 @@ from pymongo.errors import PyMongoError
 
 from app import app
 from core.database import get_db
+from dependencies.auth import get_current_user
 from services.model_manager import model_manager
 
 
@@ -12,7 +13,6 @@ def stub_model_loading(monkeypatch):
     def load_models():
         model_manager.status = {
             'produce_model': 'loaded',
-            'cardboard_model': 'loaded_no_cardboard_class',
         }
 
     monkeypatch.setattr(model_manager, 'load', load_models)
@@ -29,10 +29,33 @@ def test_health_endpoint(monkeypatch):
         assert response.json()['status'] == 'healthy'
         assert response.json()['database'] == 'connected'
         assert response.json()['produce_model'] == 'loaded'
-        assert response.json()['cardboard_model'] == 'loaded_no_cardboard_class'
         database.command.assert_called_once_with('ping')
     finally:
         app.dependency_overrides.pop(get_db, None)
+
+
+def test_inspection_api_rejects_removed_cardboard_prediction(monkeypatch):
+    stub_model_loading(monkeypatch)
+    database = Mock()
+    app.dependency_overrides[get_db] = lambda: database
+    app.dependency_overrides[get_current_user] = lambda: {
+        'role': 'ADMIN',
+        'warehouse_id': 'WH-MTH-001',
+        'employee_id': 'EMP-1005',
+    }
+    try:
+        with TestClient(app) as client:
+            response = client.post(
+                '/api/inspections',
+                data={'inspection_type': 'box'},
+                files={'image': ('cardboard.jpg', b'not read', 'image/jpeg')},
+            )
+        assert response.status_code == 422
+        assert response.json()['detail'] == 'Only single produce inspections are supported'
+        database.inspections.insert_one.assert_not_called()
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        app.dependency_overrides.pop(get_current_user, None)
 
 
 def test_database_connection_failure_returns_cors_readable_error(monkeypatch):

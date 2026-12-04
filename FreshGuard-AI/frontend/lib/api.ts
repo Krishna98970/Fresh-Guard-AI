@@ -1,5 +1,5 @@
 import { inventory } from "./mockData";
-import type { AIResult, Inspection, InspectionType, InventoryItem, User } from "./types";
+import type { AIResult, Inspection, InventoryItem, User } from "./types";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -105,10 +105,10 @@ export async function loginToBackend(warehouseId: string, employeeId: string, pa
   return { accessToken: result.access_token, user };
 }
 
-export async function inspectImage(file: File, inspectionType: InspectionType): Promise<AIResult> {
+export async function inspectImage(file: File): Promise<AIResult> {
   const formData = new FormData();
   formData.append("image", file);
-  formData.append("inspection_type", inspectionType === "Cardboard" ? "box" : "single");
+  formData.append("inspection_type", "single");
   const response = await fetchApi(`${API_URL}/api/inspections`, {
     method: "POST",
     body: formData,

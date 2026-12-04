@@ -1,21 +1,22 @@
 services:
   api:
-    build: .
+    build:
+      context: ../..
+      dockerfile: FreshGuard-AI/backend/Dockerfile
     ports:
       - "8000:8000"
     env_file:
       - .env
     environment:
+      PORT: 8000
       FRONTEND_URL: http://localhost:3000
       PRODUCE_MODEL_PATH: /krishna/cnn_model.pt
-      CARDBOARD_MODEL_PATH: /krishna/yolov8n.pt
       MONGODB_URI: mongodb://mongo:27017/freshguard
     depends_on:
       mongo:
         condition: service_healthy
     volumes:
       - ./uploads:/app/uploads
-      - ../../krishna:/krishna:ro
 
   mongo:
     image: mongo:7

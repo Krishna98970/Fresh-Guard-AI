@@ -1,6 +1,6 @@
 # FreshGuard AI Backend
 
-FastAPI backend for authenticated, warehouse-scoped image inspections. It loads the produce CNN and YOLO cardboard detector at startup and does not fall back to mock predictions.
+FastAPI backend for authenticated, warehouse-scoped produce freshness inspections. It loads the fruit CNN at startup and does not fall back to mock predictions.
 
 ## Local setup
 
@@ -16,7 +16,7 @@ uvicorn app:app --reload --port 8000
 ```
 
 The backend loads `.env` from its own directory when settings are initialized. Values already set in the shell take precedence. `MONGODB_URI` defaults to `mongodb://localhost:27017/freshguard`; set `MONGODB_DATABASE` to override the database name.
-The frontend runs on `http://localhost:3000` by default, which is the configured CORS origin. Set `FRONTEND_URL` if it runs elsewhere. Set `PRODUCE_MODEL_PATH` and `CARDBOARD_MODEL_PATH` to the actual checkpoint files before starting the API; the example values assume a `krishna/` model directory at the repository root.
+The frontend runs on `http://localhost:3000` by default, which is the configured CORS origin. Set `FRONTEND_URL` if it runs elsewhere; multiple comma-separated origins are supported.
 
 Open `http://localhost:8000/docs` for the API documentation.
 
@@ -26,23 +26,38 @@ Open `http://localhost:8000/docs` for the API documentation.
 docker compose up --build
 ```
 
-The compose stack starts FastAPI and MongoDB, and mounts the repository's `krishna/` model directory read-only into the API container. Seed the database inside the API container before using login:
+The compose stack starts FastAPI and MongoDB. Seed the database inside the API container before using login:
 
 ```bash
 docker compose exec api python -m scripts.seed
 ```
 
+The Compose build context is the repository root so the Dockerfile can copy the backend and its sibling model directory. The models are copied into the image; no model bind mount is needed.
+
+## Render deployment
+
+Configure the Render web service with:
+
+- Runtime: Docker
+- Root Directory: leave blank (repository root). A Docker service rooted at `FreshGuard-AI/backend` cannot access the model files outside that directory.
+- Dockerfile Path: `FreshGuard-AI/backend/Dockerfile`
+- Docker Build Context Directory: `.` (repository root)
+- Docker Command: leave blank so the image command uses Render's `PORT`
+
+The required checkpoint is a Git LFS asset at `FreshGuard-AI/krishna/cnn_model.pt`. Install Git LFS locally, run `git lfs install`, then stage and push this model file with the code. Its LFS object must be available to the Render build; the Dockerfile rejects an unhydrated LFS pointer rather than starting with an invalid model.
+
+Configure `MONGODB_URI` with the MongoDB Atlas connection string, `JWT_SECRET` with a strong random secret, and `FRONTEND_URL` with the exact Vercel origin (for example `https://your-app.vercel.app`, without a trailing path). Set Vercel's `NEXT_PUBLIC_API_URL` to the deployed Render service URL (for example `https://your-api.onrender.com`). Do not commit `.env` files or place credentials in Docker build arguments.
+
 ## Inspection models
 
-- `../../krishna/cnn_model.pt` is a six-class fruit freshness classifier: fresh/rotten apples, bananas, and oranges. This checkpoint does not classify vegetables.
-- `../../krishna/yolov8n.pt` is loaded using Ultralytics YOLO for cardboard detection. The supplied checkpoint is the general COCO `yolov8n.pt` model and does not have a cardboard class, so it cannot produce valid cardboard detections as-is. The API reports that limitation instead of relabeling unrelated COCO objects as cardboard. Fine-tune the checkpoint with a labeled cardboard dataset and use a class named `cardboard`, `cardboard box`, `cardboard carton`, `carton`, or `corrugated box` to enable that path.
-- The fruit classifier and cardboard detector run on CPU. Startup fails explicitly if either checkpoint is missing or invalid; predictions are never replaced with mock output. YOLO model files are trusted Python checkpoints; only load model files from a trusted source.
-- Set `PRODUCE_MODEL_PATH` and `CARDBOARD_MODEL_PATH` in `.env` to override the paths. `docker-compose.yml` supplies the container paths and mounts the model directory.
-- Fruit decisions use the classifier's predicted class and confidence; `ACCEPT_THRESHOLD` and `REVIEW_THRESHOLD` control when low-confidence predictions are sent for manual review. Cardboard detections always require manual quality review.
+- `../krishna/cnn_model.pt` is a six-class fruit freshness classifier: fresh/rotten apples, bananas, and oranges. This checkpoint does not classify vegetables.
+- The fruit classifier runs on CPU. Startup fails explicitly if its checkpoint is missing or invalid; predictions are never replaced with mock output.
+- The default model path is derived from the backend source location with `pathlib.Path`. In the Docker image it resolves to `/krishna/cnn_model.pt`. Set `PRODUCE_MODEL_PATH` only when overriding that location.
+- Fruit decisions use the classifier's predicted class and confidence; `ACCEPT_THRESHOLD` and `REVIEW_THRESHOLD` control when low-confidence predictions are sent for manual review.
 
 The fruit checkpoint contains weight arrays but not its training script or preprocessing metadata. The backend uses the architecture implied by those array shapes and resizes RGB input to 224 × 224 with values scaled to [0, 1]. Confirm these preprocessing choices against the original training pipeline before relying on model accuracy.
 
-The API requires a valid MongoDB connection and seeded users before login or saving results. `python -m scripts.seed` creates development-only warehouse accounts for dispatch manager (`EMP-1001`), quality manager (`EMP-1002`), dispatch manager (`EMP-1003`), rider (`EMP-1004`), and administrator (`EMP-1005`); each uses `demo123`. `EMP-1001` can access order status and dispatch/delivery operations only; API role checks prevent that account from inspecting, packing, or managing inventory. Do not use these credentials outside local development. Successful inspections and their detections are saved together as MongoDB documents; original images are saved under `uploads/`. `/api/health` checks MongoDB connectivity as well as reporting model status.
+The API requires a valid MongoDB connection and seeded users before login or saving results. `python -m scripts.seed` creates development-only warehouse accounts for dispatch manager (`EMP-1001`), quality manager (`EMP-1002`), dispatch manager (`EMP-1003`), rider (`EMP-1004`), and administrator (`EMP-1005`); each uses `demo123`. `EMP-1001` can access order status and dispatch/delivery operations only; API role checks prevent that account from inspecting, packing, or managing inventory. Do not use these credentials outside local development. Inspection results are saved as MongoDB documents; original images are saved under `uploads/`. `/api/health` checks MongoDB connectivity as well as reporting produce model status.
 
 ## Main endpoints
 

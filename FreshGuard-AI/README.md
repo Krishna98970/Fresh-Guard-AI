@@ -20,4 +20,4 @@ pip install -r requirements.txt
 python app.py
 ```
 
-Open `http://localhost:3000`. The backend uses a fruit-classifier checkpoint and a YOLO checkpoint configured through its environment variables. The supplied `yolov8n.pt` is a general COCO model, not a cardboard-trained model; fine-tune it on labeled cardboard images before expecting cardboard detections.
+Open `http://localhost:3000`. The backend runs the fruit freshness classifier from `krishna/cnn_model.pt`.

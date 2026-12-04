@@ -7,6 +7,20 @@ from dotenv import load_dotenv
 
 
 load_dotenv(Path(__file__).resolve().parents[1] / '.env')
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _model_path(env_name: str, filename: str) -> str:
+    configured_path = os.getenv(env_name)
+    path = (
+        Path(configured_path).expanduser()
+        if configured_path
+        else PROJECT_ROOT / 'krishna' / filename
+    )
+    if not path.is_absolute():
+        path = BACKEND_ROOT / path
+    return str(path.resolve())
 
 
 def _mongo_database_name() -> str:
@@ -24,14 +38,7 @@ class Settings:
     jwt_secret: str = os.getenv('JWT_SECRET', 'change-this-development-secret')
     max_upload_size_mb: int = int(os.getenv('MAX_UPLOAD_SIZE_MB', '10'))
     frontend_url: str = os.getenv('FRONTEND_URL', 'http://localhost:3000')
-    produce_model_path: str = os.getenv(
-    'PRODUCE_MODEL_PATH',
-    '../krishna/cnn_model.pt'
-)
-    cardboard_model_path: str = os.getenv(
-    'CARDBOARD_MODEL_PATH',
-    '../krishna/cardboard_best_model.pt'
-)
+    produce_model_path: str = _model_path('PRODUCE_MODEL_PATH', 'cnn_model.pt')
     accept_threshold: float = float(os.getenv('ACCEPT_THRESHOLD', '0.85'))
     review_threshold: float = float(os.getenv('REVIEW_THRESHOLD', '0.60'))
     temperature_min_c: float = float(os.getenv('TEMPERATURE_MIN_C', '2'))

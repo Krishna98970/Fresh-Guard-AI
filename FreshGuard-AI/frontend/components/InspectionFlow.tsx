@@ -4,12 +4,11 @@ import { ChangeEvent, DragEvent, useRef, useState } from "react";
 import Image from "next/image";
 import { AlertTriangle, Camera, Check, FileImage, LoaderCircle, Sparkles, Upload, X } from "lucide-react";
 import { inspectImage } from "@/lib/api";
-import type { AIResult, InspectionType } from "@/lib/types";
+import type { AIResult } from "@/lib/types";
 import InspectionResult from "./InspectionResult";
 
 export default function InspectionFlow() {
   const inputRef = useRef<HTMLInputElement>(null);
-  const [type, setType] = useState<InspectionType>("Single Produce");
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState("");
   const [loading, setLoading] = useState(false);
@@ -53,7 +52,7 @@ export default function InspectionFlow() {
     setLoading(true);
     setError("");
     try {
-      setResult(await inspectImage(file, type));
+      setResult(await inspectImage(file));
     } catch (inspectionError) {
       setError(inspectionError instanceof Error ? inspectionError.message : "Inspection could not be completed.");
     } finally {
@@ -66,7 +65,7 @@ export default function InspectionFlow() {
       <div className="inspection-loading panel">
         <div className="loading-icon"><Sparkles size={23} /></div>
         <h2>Analyzing image...</h2>
-        <p>The selected model is inspecting the image.</p>
+        <p>The produce model is inspecting the image.</p>
         <div className="progress-line"><span /></div>
         <div className="loading-steps">
           <span className="done"><Check size={15} /> Image uploaded</span>
@@ -80,15 +79,6 @@ export default function InspectionFlow() {
 
   return (
     <div className="inspection-flow">
-      <div className="inspection-type">
-        <span>Model to use</span>
-        <button className={type === "Single Produce" ? "selected" : ""} onClick={() => setType("Single Produce")}>
-          <span className="radio-dot" /> Produce (apples, bananas, oranges)
-        </button>
-        <button className={type === "Cardboard" ? "selected" : ""} onClick={() => setType("Cardboard")}>
-          <span className="radio-dot" /> Cardboard detector
-        </button>
-      </div>
       <div className={`upload-layout ${file ? "has-file" : ""}`}>
         {file ? (
           <div className="image-preview panel">
@@ -105,7 +95,7 @@ export default function InspectionFlow() {
         ) : (
           <div className="upload-zone panel" onDrop={onDrop} onDragOver={(event) => event.preventDefault()}>
             <div className="upload-symbol"><Camera size={24} /></div>
-            <h2>Upload {type === "Cardboard" ? "cardboard" : "produce"} image</h2>
+            <h2>Upload produce image</h2>
             <p>Drag and drop an image here, or choose a file from this device.</p>
             <button className="button button-secondary" onClick={() => inputRef.current?.click()}>
               <Upload size={17} /> Choose image
@@ -118,13 +108,13 @@ export default function InspectionFlow() {
           <div className="side-icon"><Sparkles size={20} /></div>
           <p className="eyebrow">AI inspection</p>
           <h2>{file ? "Ready to inspect" : "Start with an image"}</h2>
-          <p>{file ? "Run the selected model on this image." : "Choose a model, then upload an image to inspect."}</p>
+          <p>{file ? "Run the produce freshness model on this image." : "Upload an image of an apple, banana, or orange to inspect."}</p>
           {file && (
             <button className="button button-primary full-width" onClick={runInspection}>
               <Sparkles size={17} /> Run AI inspection
             </button>
           )}
-          <div className="privacy-note"><span className="mini-shield">✓</span> The selected model analyzes this image.</div>
+          <div className="privacy-note"><span className="mini-shield">✓</span> The produce model analyzes this image.</div>
         </div>
       </div>
       {error && (
@@ -138,8 +128,7 @@ export default function InspectionFlow() {
         <div>
           <strong>Model coverage</strong>
           <p>
-            The produce model recognizes fresh or rotten apples, bananas, and oranges. The cardboard model
-            reports detected objects by numeric class ID; it does not assign cardboard quality grades.
+            The produce model recognizes fresh or rotten apples, bananas, and oranges. It does not cover other vegetables.
           </p>
         </div>
       </div>

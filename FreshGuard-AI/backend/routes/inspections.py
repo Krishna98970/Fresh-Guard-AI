@@ -34,8 +34,8 @@ async def create_inspection(
     user: dict[str, object] = Depends(get_current_user),
 ):
     _require_role(user, 'ADMIN', 'WAREHOUSE_EMPLOYEE', 'QUALITY_MANAGER')
-    if inspection_type not in {'single', 'box'}:
-        raise HTTPException(status_code=422, detail='inspection_type must be single or box')
+    if inspection_type != 'single':
+        raise HTTPException(status_code=422, detail='Only single produce inspections are supported')
     order = None
     if order_id:
         order = db.orders.find_one({'order_id': order_id, 'warehouse_id': user['warehouse_id']})
@@ -48,7 +48,7 @@ async def create_inspection(
         image_path = validate_and_save(contents, UPLOAD_DIR)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail={'code': 'INVALID_IMAGE', 'message': str(exc)}) from exc
-    result = inspect_image(image_path, inspection_type)
+    result = inspect_image(image_path)
     raw_items = result.get('items', [])
     if not isinstance(raw_items, list):
         raise RuntimeError('Inspection model returned an invalid detection list')
@@ -62,7 +62,7 @@ async def create_inspection(
         'inspection_id': f'FG-{uuid4().hex[:6].upper()}',
         'employee_id': user['employee_id'],
         'warehouse_id': user['warehouse_id'],
-        'inspection_type': inspection_type,
+        'inspection_type': 'single',
         'batch_id': batch_id,
         'order_id': order_id,
         'image_path': str(image_path),

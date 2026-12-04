@@ -31,3 +31,4 @@ node_modules/
 # Large trained model files
 krishna/cnn_model.pt
 *.pt
+!FreshGuard-AI/krishna/cnn_model.pt

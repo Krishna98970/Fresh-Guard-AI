@@ -1,0 +1,14 @@
+.git
+**/.git
+**/node_modules
+**/.next
+**/.venv
+**/__pycache__
+**/*.py[cod]
+**/.env
+**/.env.*
+!**/.env.example
+FreshGuard-AI/backend/uploads/*
+!FreshGuard-AI/backend/uploads/.gitkeep
+fresh_stale_classifier.h5
+krishna/yolov8n.pt

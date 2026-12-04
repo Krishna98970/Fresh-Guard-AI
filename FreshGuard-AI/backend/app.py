@@ -1,4 +1,5 @@
 import logging
+import os
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -21,7 +22,13 @@ from services.model_manager import model_manager
 
 app = FastAPI(title='FreshGuard AI API', version='1.0.0')
 logger = logging.getLogger(__name__)
-app.add_middleware(CORSMiddleware, allow_origins=[settings.frontend_url], allow_credentials=True, allow_methods=['*'], allow_headers=['*'])
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[origin.strip() for origin in settings.frontend_url.split(',') if origin.strip()],
+    allow_credentials=True,
+    allow_methods=['*'],
+    allow_headers=['*'],
+)
 app.include_router(auth_router)
 app.include_router(inspections_router)
 app.include_router(analytics_router)
@@ -45,7 +52,7 @@ async def handle_duplicate_record(request: Request, exc: DuplicateKeyError) -> J
 
 @app.exception_handler(PyMongoError)
 async def handle_database_unavailable(request: Request, exc: PyMongoError) -> JSONResponse:
-    logger.error('MongoDB operation failed: %s', exc)
+    logger.error('MongoDB operation failed (%s)', type(exc).__name__)
     return JSONResponse(
         status_code=503,
         content={'detail': 'Database unavailable. Check the backend MONGODB_URI and MongoDB service.'},
@@ -59,4 +66,4 @@ def load_models() -> None:
 
 if __name__ == '__main__':
     import uvicorn
-    uvicorn.run(app, host='0.0.0.0', port=8000)
+    uvicorn.run(app, host='0.0.0.0', port=int(os.environ.get('PORT', '8000')))
