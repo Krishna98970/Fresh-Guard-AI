@@ -2,10 +2,40 @@ import { inventory } from "./mockData";
 import type { AIResult, Inspection, InventoryItem, TomatoAnalysis, User } from "./types";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const AUTHENTICATION_FAILURES = new Set([
+  "Invalid or expired token",
+  "User not found or inactive",
+  "User warehouse not found",
+]);
+
+async function isAuthenticationFailure(response: Response): Promise<boolean> {
+  try {
+    const body: unknown = await response.clone().json();
+    return typeof body === "object"
+      && body !== null
+      && "detail" in body
+      && typeof body.detail === "string"
+      && AUTHENTICATION_FAILURES.has(body.detail);
+  } catch {
+    return false;
+  }
+}
 
 async function fetchApi(url: string, init?: RequestInit): Promise<Response> {
   try {
-    return await fetch(url, init);
+    const response = await fetch(url, init);
+    if (
+      response.status === 401
+      && typeof window !== "undefined"
+      && new Headers(init?.headers).has("Authorization")
+      && await isAuthenticationFailure(response)
+    ) {
+      localStorage.removeItem("freshguard-auth");
+      localStorage.removeItem("freshguard-access-token");
+      localStorage.removeItem("freshguard-user");
+      if (window.location.pathname !== "/login") window.location.replace("/login");
+    }
+    return response;
   } catch (error) {
     if (error instanceof TypeError) {
       throw new Error(`Cannot reach the FreshGuard API at ${API_URL}. Start the backend and check that it is listening.`);

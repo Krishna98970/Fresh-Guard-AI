@@ -155,6 +155,7 @@ export default function LiveCameraInspection() {
       setSavedInspection(null);
       saveKeyRef.current = null;
     } catch (scanError) {
+      setScanning(false);
       setError(scanError instanceof Error ? scanError.message : "Frame analysis failed. Try Scan Now again.");
     } finally {
       inFlightRef.current = false;

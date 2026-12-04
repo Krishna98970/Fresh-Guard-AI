@@ -1,4 +1,5 @@
 import json
+import logging
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -88,6 +89,47 @@ def test_gemini_analysis_rejects_invalid_box_coordinates():
             'tomato_detected': True,
             'bounding_box': {'x_min': 500, 'y_min': 100, 'x_max': 200, 'y_max': 700},
         })
+
+
+@pytest.mark.parametrize(
+    ('status_code', 'expected_message'),
+    [
+        (401, "Gemini rejected this server's credentials or permissions. Check GEMINI_API_KEY and API access."),
+        (429, 'Gemini quota or rate limit reached. Check the Google AI project quota.'),
+    ],
+)
+def test_gemini_api_failure_is_actionable_and_redacts_api_key(
+    monkeypatch,
+    caplog,
+    status_code: int,
+    expected_message: str,
+):
+    class FakeGeminiApiError(Exception):
+        def __init__(self, message: str):
+            self.code = status_code
+            self.status = 'TEST_FAILURE'
+            super().__init__(message)
+
+    secret = 'AIzaSyDUMMY123456789012345678901234567890'
+    monkeypatch.setattr(
+        gemini_service,
+        'settings',
+        SimpleNamespace(gemini_api_key='test-key', gemini_model='test-model'),
+    )
+    monkeypatch.setattr(
+        gemini_service,
+        '_generate_response',
+        Mock(side_effect=FakeGeminiApiError(f'api_key={secret} request failed')),
+    )
+
+    with caplog.at_level(logging.WARNING), pytest.raises(gemini_service.GeminiAnalysisError) as error:
+        gemini_service.analyze_tomato_frame(_jpeg_frame())
+
+    assert str(error.value) == expected_message
+    assert 'FakeGeminiApiError' in caplog.text
+    assert f'code={status_code}' in caplog.text
+    assert '<redacted>' in caplog.text
+    assert secret not in caplog.text
 
 
 def test_live_frame_analysis_does_not_save_each_scan(monkeypatch):

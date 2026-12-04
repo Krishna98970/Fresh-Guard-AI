@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError, model_validator
@@ -8,6 +9,14 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 from core.config import settings
 
 logger = logging.getLogger(__name__)
+_GOOGLE_API_KEY_RE = re.compile(r'\bAIza[0-9A-Za-z_-]{20,}\b')
+_SENSITIVE_VALUE_RE = re.compile(
+    r"""(?ix)
+    (["']?(?:api[_-]?key|x-goog-api-key|key|authorization|token|password|secret)
+    ["']?\s*[:=]\s*)
+    (?:Bearer\s+)?(?:"[^"]*"|'[^']*'|[^\s,;&}]+)
+    """
+)
 
 
 class TomatoBoundingBox(BaseModel):
@@ -58,6 +67,41 @@ cannot be estimated reliably. If no tomato is visible, set tomato_detected false
 label UNCERTAIN, bounding_box null, and visible_defects to an empty list."""
 
 
+def _safe_diagnostic_value(value: object) -> int | str | None:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', value):
+        return value
+    return None
+
+
+def _safe_error_message(exc: Exception) -> str:
+    message = _GOOGLE_API_KEY_RE.sub('<redacted API key>', str(exc))
+    message = _SENSITIVE_VALUE_RE.sub(r'\1<redacted>', message)
+    return message[:1200]
+
+
+def _failure_message(exc: Exception) -> str:
+    status_code = getattr(exc, 'status_code', None)
+    if not isinstance(status_code, int):
+        status_code = getattr(exc, 'code', None)
+    status = getattr(exc, 'status', None)
+    if (
+        status_code == 401
+        or status_code == 403
+        or status == 'UNAUTHENTICATED'
+        or status == 'PERMISSION_DENIED'
+    ):
+        return "Gemini rejected this server's credentials or permissions. Check GEMINI_API_KEY and API access."
+    if status_code == 404 or status == 'NOT_FOUND':
+        return 'The configured Gemini model was not found. Verify GEMINI_MODEL on the backend.'
+    if status_code == 429 or status == 'RESOURCE_EXHAUSTED':
+        return 'Gemini quota or rate limit reached. Check the Google AI project quota.'
+    if status_code == 400 or status == 'INVALID_ARGUMENT':
+        return 'Gemini rejected the analysis request. Check the backend Gemini model configuration and logs.'
+    return 'Live camera analysis is temporarily unavailable. Try again shortly.'
+
+
 def _generate_response(image_bytes: bytes):
     from google import genai
     from google.genai import types
@@ -86,8 +130,14 @@ def analyze_tomato_frame(image_bytes: bytes) -> TomatoAnalysis:
     try:
         response = _generate_response(image_bytes)
     except Exception as exc:
-        logger.warning('Gemini frame analysis failed (%s)', type(exc).__name__)
-        raise GeminiAnalysisError('Live camera analysis is temporarily unavailable. Try again shortly.') from None
+        logger.warning(
+            'Gemini frame analysis failed: exception_class=%s code=%s status=%s message=%s',
+            type(exc).__name__,
+            _safe_diagnostic_value(getattr(exc, 'code', None)),
+            _safe_diagnostic_value(getattr(exc, 'status', None)),
+            _safe_error_message(exc),
+        )
+        raise GeminiAnalysisError(_failure_message(exc)) from None
 
     if not response.text:
         raise GeminiAnalysisError('Gemini returned an empty analysis. Try scanning the frame again.')

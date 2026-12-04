@@ -1,6 +1,24 @@
 import type { InspectionResult, InspectionType } from './mockAI';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, '');
+const AUTHENTICATION_FAILURES = new Set([
+  'Invalid or expired token',
+  'User not found or inactive',
+  'User warehouse not found',
+]);
+
+async function isAuthenticationFailure(response: Response): Promise<boolean> {
+  try {
+    const body: unknown = await response.clone().json();
+    return typeof body === 'object'
+      && body !== null
+      && 'detail' in body
+      && typeof body.detail === 'string'
+      && AUTHENTICATION_FAILURES.has(body.detail);
+  } catch {
+    return false;
+  }
+}
 
 interface InspectionApiRecord {
   inspection_id: string;
@@ -25,10 +43,21 @@ export async function apiRequest(path: string, init: RequestInit = {}) {
   if (!API_URL) {
     throw new Error('Backend is not configured. Set NEXT_PUBLIC_API_URL to the FastAPI URL.');
   }
+  const headers = { ...authHeaders(), ...init.headers };
   const response = await fetch(`${API_URL}${path}`, {
     ...init,
-    headers: { ...authHeaders(), ...init.headers },
+    headers,
   });
+  if (
+    response.status === 401
+    && typeof window !== 'undefined'
+    && new Headers(headers).has('Authorization')
+    && await isAuthenticationFailure(response)
+  ) {
+    localStorage.removeItem('freshguard_access_token');
+    localStorage.removeItem('freshguard_auth_user');
+    window.location.replace('/login');
+  }
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
     try {
