@@ -8,7 +8,7 @@ from fastapi.requests import Request
 from fastapi.responses import JSONResponse
 from pymongo.errors import DuplicateKeyError, PyMongoError
 
-from core.config import settings
+from core.config import CORS_ALLOW_HEADERS, CORS_ALLOW_METHODS, settings
 from routes.auth import router as auth_router
 from routes.analytics import router as analytics_router
 from routes.inspections import router as inspections_router
@@ -63,10 +63,10 @@ def _safe_mongodb_error_details(exc: PyMongoError) -> dict[str, object] | None:
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[origin.strip() for origin in settings.frontend_url.split(',') if origin.strip()],
+    allow_origins=list(settings.cors_origins),
     allow_credentials=True,
-    allow_methods=['*'],
-    allow_headers=['*'],
+    allow_methods=list(CORS_ALLOW_METHODS),
+    allow_headers=list(CORS_ALLOW_HEADERS),
 )
 app.include_router(auth_router)
 app.include_router(inspections_router)

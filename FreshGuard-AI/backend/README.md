@@ -16,7 +16,7 @@ uvicorn app:app --reload --port 8000
 ```
 
 The backend loads `.env` from its own directory when settings are initialized. Values already set in the shell take precedence. `MONGODB_URI` defaults to `mongodb://localhost:27017/freshguard`; set `MONGODB_DATABASE` to override the database name.
-The frontend runs on `http://localhost:3000` by default, which is the configured CORS origin. Set `FRONTEND_URL` if it runs elsewhere; multiple comma-separated origins are supported.
+The backend allows the production Vercel origin and both localhost development origins by default. `FRONTEND_URL` remains supported for compatibility; use the comma-separated `CORS_ORIGINS` environment variable for additional trusted origins. Origins are normalized for whitespace and trailing slashes. Wildcard origins, paths, and credential-bearing URLs are rejected.
 
 Open `http://localhost:8000/docs` for the API documentation.
 
@@ -46,7 +46,7 @@ Configure the Render web service with:
 
 The required checkpoint is a Git LFS asset at `FreshGuard-AI/krishna/cnn_model.pt`. Install Git LFS locally, run `git lfs install`, then stage and push this model file with the code. Its LFS object must be available to the Render build; the Dockerfile rejects an unhydrated LFS pointer rather than starting with an invalid model.
 
-Configure `MONGODB_URI` with the MongoDB Atlas connection string, `JWT_SECRET` with a strong random secret, `GEMINI_API_KEY` with a Google AI Studio API key, `GEMINI_MODEL` (defaults to `gemini-2.5-flash`), and `FRONTEND_URL` with the exact Vercel origin (for example `https://your-app.vercel.app`, without a trailing path). Set Vercel's `NEXT_PUBLIC_API_URL` to the deployed Render service URL (for example `https://your-api.onrender.com`). Keep the Gemini key exclusively in Render/backend environment variables; never use a `NEXT_PUBLIC_` variable for it. Do not commit `.env` files or place credentials in Docker build arguments.
+Configure `MONGODB_URI` with the MongoDB Atlas connection string, `JWT_SECRET` with a strong random secret, `GEMINI_API_KEY` with a Google AI Studio API key, and `GEMINI_MODEL` (defaults to `gemini-2.5-flash`). The production Vercel origin and local development origins are already trusted; set `CORS_ORIGINS` only for additional comma-separated frontend origins. `FRONTEND_URL` remains supported for existing deployments. Set Vercel's `NEXT_PUBLIC_API_URL` to the deployed Render service URL (for example `https://your-api.onrender.com`). Keep the Gemini key exclusively in Render/backend environment variables; never use a `NEXT_PUBLIC_` variable for it. Do not commit `.env` files or place credentials in Docker build arguments.
 
 Live camera inspection is a separate, authenticated Gemini Vision path at `POST /api/inspections/live-predict`. It accepts a JPEG frame, returns validated classification and optional normalized bounding-box coordinates (0–1000), and does not persist scan frames by default. Only an explicit save request stores the finalized frame and result in the existing warehouse inspection history; retries with the same idempotency key do not create duplicates. The feature requires a secure browser context (HTTPS in production; localhost is secure for local development) and camera permission. Gemini estimates visible external freshness only; it cannot establish internal rot, and its confidence is not calibrated.
 
