@@ -1,7 +1,8 @@
+import logging
 from unittest.mock import Mock
 
 from fastapi.testclient import TestClient
-from pymongo.errors import PyMongoError
+from pymongo.errors import OperationFailure, PyMongoError, ServerSelectionTimeoutError
 
 from app import app
 from core.database import get_db
@@ -74,5 +75,44 @@ def test_database_connection_failure_returns_cors_readable_error(monkeypatch):
         assert response.status_code == 503
         assert response.json()['detail'].startswith('Database unavailable')
         assert response.headers['access-control-allow-origin'] == 'http://localhost:3000'
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+def test_mongodb_errors_log_diagnostics_without_credentials(monkeypatch, caplog):
+    stub_model_loading(monkeypatch)
+    database = Mock()
+    server_uri = 'mongodb+srv://diagnostic-user:server-secret@cluster.example.mongodb.net/freshguard'
+    operation_uri = 'mongodb+srv://diagnostic-user:operation-secret@cluster.example.mongodb.net/freshguard'
+    database.command.side_effect = [
+        ServerSelectionTimeoutError(f'Server selection timed out for {server_uri}'),
+        OperationFailure(
+            f'Authentication failed for {operation_uri}',
+            code=18,
+            details={
+                'errmsg': f'Authentication failed for {operation_uri}',
+                'code': 18,
+                'codeName': 'AuthenticationFailed',
+                'apiKey': 'test-api-key',
+            },
+        ),
+    ]
+    app.dependency_overrides[get_db] = lambda: database
+    try:
+        with caplog.at_level(logging.ERROR, logger='app'), TestClient(app) as client:
+            server_selection = client.get('/api/health')
+            operation_failure = client.get('/api/health')
+
+        assert server_selection.status_code == 503
+        assert operation_failure.status_code == 503
+        assert 'exception_class=ServerSelectionTimeoutError' in caplog.text
+        assert 'exception_class=OperationFailure' in caplog.text
+        assert 'code=18' in caplog.text
+        assert 'codeName' in caplog.text
+        assert 'AuthenticationFailed' in caplog.text
+        assert '<redacted MongoDB URI>' in caplog.text
+        assert 'server-secret' not in caplog.text
+        assert 'operation-secret' not in caplog.text
+        assert 'test-api-key' not in caplog.text
     finally:
         app.dependency_overrides.pop(get_db, None)
