@@ -70,7 +70,11 @@ export default function HistoryPage() {
               {selected.defects.length ? selected.defects.map((defect) => <p key={defect}>{defect}</p>) : <p className="good-text">{selected.condition}</p>}
             </div>
             {selected.detections?.map((detection, index) => (
-              <p key={`${detection.label}-${index}`}>{detection.label} · {detection.confidence}% · box ({detection.x.toFixed(0)}, {detection.y.toFixed(0)}, {detection.width.toFixed(0)}, {detection.height.toFixed(0)})</p>
+              <p key={`${detection.label}-${index}`}>
+                {selected.inspectionType === "Live Camera"
+                  ? `${detection.label} · ${detection.confidence}% · approximate box (${detection.x.toFixed(0)}%, ${detection.y.toFixed(0)}%, ${detection.width.toFixed(0)}%, ${detection.height.toFixed(0)}%)`
+                  : `${detection.label} · ${detection.confidence}% · box (${detection.x.toFixed(0)}, ${detection.y.toFixed(0)}, ${detection.width.toFixed(0)}, ${detection.height.toFixed(0)})`}
+              </p>
             ))}
           </div>
         </Modal>

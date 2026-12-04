@@ -1,5 +1,5 @@
 import { inventory } from "./mockData";
-import type { AIResult, Inspection, InventoryItem, User } from "./types";
+import type { AIResult, Inspection, InventoryItem, TomatoAnalysis, User } from "./types";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -16,7 +16,7 @@ async function fetchApi(url: string, init?: RequestInit): Promise<Response> {
 
 type BackendInspection = {
   inspection_id: string;
-  inspection_type: "single" | "box";
+  inspection_type: "single" | "box" | "live";
   batch_id: string | null;
   product: string;
   condition: string;
@@ -80,7 +80,39 @@ function mapInspection(record: BackendInspection): Inspection {
     details: record.details,
     detections: record.detections,
     timestamp: new Date(record.timestamp).toLocaleString(),
-    inspectionType: record.inspection_type === "box" ? "Cardboard" : "Single Produce",
+    inspectionType: record.inspection_type === "box"
+      ? "Cardboard"
+      : record.inspection_type === "live" ? "Live Camera" : "Single Produce",
+  };
+}
+
+export async function inspectLiveFrame(
+  frame: Blob,
+  idempotencyKey?: string,
+): Promise<{ analysis: TomatoAnalysis; inspection?: Inspection }> {
+  const formData = new FormData();
+  formData.append("frame", frame, "live-frame.jpg");
+  if (idempotencyKey) {
+    formData.append("save_result", "true");
+    formData.append("idempotency_key", idempotencyKey);
+  }
+  const response = await fetchApi(`${API_URL}/api/inspections/live-predict`, {
+    method: "POST",
+    body: formData,
+    headers: authHeaders(),
+  });
+  if (!response.ok) throw new Error(await errorMessage(response));
+  const result: TomatoAnalysis & { inspection: BackendInspection | null } = await response.json();
+  return {
+    analysis: {
+      label: result.label,
+      confidence: result.confidence,
+      explanation: result.explanation,
+      visible_defects: result.visible_defects,
+      tomato_detected: result.tomato_detected,
+      bounding_box: result.bounding_box,
+    },
+    ...(result.inspection ? { inspection: mapInspection(result.inspection) } : {}),
   };
 }
 

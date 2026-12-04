@@ -46,7 +46,9 @@ Configure the Render web service with:
 
 The required checkpoint is a Git LFS asset at `FreshGuard-AI/krishna/cnn_model.pt`. Install Git LFS locally, run `git lfs install`, then stage and push this model file with the code. Its LFS object must be available to the Render build; the Dockerfile rejects an unhydrated LFS pointer rather than starting with an invalid model.
 
-Configure `MONGODB_URI` with the MongoDB Atlas connection string, `JWT_SECRET` with a strong random secret, and `FRONTEND_URL` with the exact Vercel origin (for example `https://your-app.vercel.app`, without a trailing path). Set Vercel's `NEXT_PUBLIC_API_URL` to the deployed Render service URL (for example `https://your-api.onrender.com`). Do not commit `.env` files or place credentials in Docker build arguments.
+Configure `MONGODB_URI` with the MongoDB Atlas connection string, `JWT_SECRET` with a strong random secret, `GEMINI_API_KEY` with a Google AI Studio API key, `GEMINI_MODEL` (defaults to `gemini-2.5-flash`), and `FRONTEND_URL` with the exact Vercel origin (for example `https://your-app.vercel.app`, without a trailing path). Set Vercel's `NEXT_PUBLIC_API_URL` to the deployed Render service URL (for example `https://your-api.onrender.com`). Keep the Gemini key exclusively in Render/backend environment variables; never use a `NEXT_PUBLIC_` variable for it. Do not commit `.env` files or place credentials in Docker build arguments.
+
+Live camera inspection is a separate, authenticated Gemini Vision path at `POST /api/inspections/live-predict`. It accepts a JPEG frame, returns validated classification and optional normalized bounding-box coordinates (0–1000), and does not persist scan frames by default. Only an explicit save request stores the finalized frame and result in the existing warehouse inspection history; retries with the same idempotency key do not create duplicates. The feature requires a secure browser context (HTTPS in production; localhost is secure for local development) and camera permission. Gemini estimates visible external freshness only; it cannot establish internal rot, and its confidence is not calibrated.
 
 ## Inspection models
 

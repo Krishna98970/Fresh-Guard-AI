@@ -39,6 +39,8 @@ class Settings:
     max_upload_size_mb: int = int(os.getenv('MAX_UPLOAD_SIZE_MB', '10'))
     frontend_url: str = os.getenv('FRONTEND_URL', 'http://localhost:3000')
     produce_model_path: str = _model_path('PRODUCE_MODEL_PATH', 'cnn_model.pt')
+    gemini_api_key: str = os.getenv('GEMINI_API_KEY', '')
+    gemini_model: str = os.getenv('GEMINI_MODEL', 'gemini-2.5-flash')
     accept_threshold: float = float(os.getenv('ACCEPT_THRESHOLD', '0.85'))
     review_threshold: float = float(os.getenv('REVIEW_THRESHOLD', '0.60'))
     temperature_min_c: float = float(os.getenv('TEMPERATURE_MIN_C', '2'))

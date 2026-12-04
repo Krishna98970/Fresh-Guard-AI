@@ -1,6 +1,23 @@
 export type Status = "Fresh" | "Needs Review" | "Rejected";
 export type Decision = "ACCEPT" | "REVIEW" | "REJECT";
-export type InspectionType = "Single Produce" | "Cardboard";
+export type InspectionType = "Single Produce" | "Cardboard" | "Live Camera";
+export type TomatoLabel = "FRESH" | "ROTTEN" | "UNCERTAIN";
+
+export type TomatoBoundingBox = {
+  x_min: number;
+  y_min: number;
+  x_max: number;
+  y_max: number;
+};
+
+export type TomatoAnalysis = {
+  label: TomatoLabel;
+  confidence: number;
+  explanation: string;
+  visible_defects: string[];
+  tomato_detected: boolean;
+  bounding_box: TomatoBoundingBox | null;
+};
 
 export type Inspection = {
   inspectionId: string;

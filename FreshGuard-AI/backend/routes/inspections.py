@@ -1,27 +1,154 @@
 from datetime import datetime, timezone
+from io import BytesIO
 from pathlib import Path
 import re
 from typing import Optional
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi.concurrency import run_in_threadpool
+from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
 from pymongo.database import Database
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
-
+from core.config import settings
 from core.database import get_db
 from dependencies.auth import get_current_user
 from services.image_service import validate_and_save
 from services.inspection_service import inspect_image
+from services.gemini_service import GeminiAnalysisError, TomatoAnalysis, analyze_tomato_frame
 from routes.workflow import _alert, _require_role, recommend_packaging
 
 router = APIRouter(prefix='/api/inspections', tags=['Inspections'])
 UPLOAD_DIR = Path(__file__).resolve().parents[1] / 'uploads'
+MAX_LIVE_FRAME_BYTES = min(settings.max_upload_size_mb, 10) * 1024 * 1024
 
 
 class DecisionOverride(BaseModel):
     decision: str
     reason: str = Field(min_length=1, max_length=1000)
+
+
+def _validate_live_jpeg(contents: bytes) -> None:
+    if not contents:
+        raise HTTPException(status_code=400, detail='A JPEG camera frame is required')
+    if len(contents) > MAX_LIVE_FRAME_BYTES:
+        raise HTTPException(status_code=413, detail='Camera frame exceeds the maximum upload size')
+    try:
+        with Image.open(BytesIO(contents)) as image:
+            if image.format != 'JPEG':
+                raise HTTPException(status_code=415, detail='Live camera frames must be JPEG images')
+            image.verify()
+    except (UnidentifiedImageError, OSError) as exc:
+        raise HTTPException(status_code=400, detail='The uploaded camera frame is not a valid JPEG') from exc
+
+
+def _live_decision(result: TomatoAnalysis) -> tuple[str, float]:
+    confidence = result.confidence
+    if result.label == 'FRESH' and confidence / 100 >= settings.accept_threshold:
+        return 'ACCEPT', confidence
+    if result.label == 'ROTTEN' and confidence / 100 >= settings.review_threshold:
+        return 'REJECT', 100 - confidence
+    return 'REVIEW', confidence if result.label != 'ROTTEN' else 100 - confidence
+
+
+def _live_analysis_response(
+    result: TomatoAnalysis,
+    inspection: dict[str, object] | None = None,
+) -> dict[str, object]:
+    response = result.model_dump()
+    response['inspection'] = serialize_inspection(inspection) if inspection is not None else None
+    return response
+
+
+@router.post('/live-predict')
+async def predict_live_frame(
+    frame: UploadFile = File(...),
+    save_result: bool = Form(False),
+    idempotency_key: Optional[str] = Form(None),
+    db: Database[dict[str, object]] = Depends(get_db),
+    user: dict[str, object] = Depends(get_current_user),
+):
+    _require_role(user, 'ADMIN', 'WAREHOUSE_EMPLOYEE', 'QUALITY_MANAGER')
+    if frame.content_type != 'image/jpeg':
+        raise HTTPException(status_code=415, detail='Live camera frames must use image/jpeg')
+    contents = await frame.read(MAX_LIVE_FRAME_BYTES + 1)
+    _validate_live_jpeg(contents)
+
+    inspection_key = None
+    if save_result:
+        if idempotency_key is None:
+            raise HTTPException(status_code=422, detail='idempotency_key is required when saving a live inspection')
+        try:
+            inspection_key = f'live:{UUID(idempotency_key)}'
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail='idempotency_key must be a UUID') from exc
+        existing = db.inspections.find_one({
+            '_id': inspection_key,
+            'warehouse_id': user['warehouse_id'],
+            'employee_id': user['employee_id'],
+        })
+        if existing is not None and isinstance(existing.get('live_analysis'), dict):
+            return {**existing['live_analysis'], 'inspection': serialize_inspection(existing)}
+
+    try:
+        result = await run_in_threadpool(analyze_tomato_frame, contents)
+    except GeminiAnalysisError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    if not save_result:
+        return _live_analysis_response(result)
+
+    image_path = validate_and_save(contents, UPLOAD_DIR)
+    decision, quality_score = _live_decision(result)
+    box = result.bounding_box
+    detections = [] if box is None else [{
+        'label': 'tomato',
+        'confidence': result.confidence,
+        'x': box.x_min / 10,
+        'y': box.y_min / 10,
+        'width': (box.x_max - box.x_min) / 10,
+        'height': (box.y_max - box.y_min) / 10,
+    }]
+    record: dict[str, object] = {
+        '_id': inspection_key,
+        'inspection_id': f'FG-{uuid4().hex[:6].upper()}',
+        'employee_id': user['employee_id'],
+        'warehouse_id': user['warehouse_id'],
+        'inspection_type': 'live',
+        'batch_id': None,
+        'order_id': None,
+        'image_path': str(image_path),
+        'product': 'Tomato',
+        'condition': result.label.title(),
+        'confidence': result.confidence,
+        'quality_score': quality_score,
+        'grade': 'N/A',
+        'decision': decision,
+        'decision_reason': result.explanation,
+        'defects': result.visible_defects,
+        'model_details': result.explanation,
+        'detections': detections,
+        'live_analysis': result.model_dump(),
+        'created_at': datetime.now(timezone.utc),
+    }
+    try:
+        db.inspections.insert_one(record)
+    except DuplicateKeyError:
+        image_path.unlink(missing_ok=True)
+        existing = db.inspections.find_one({
+            '_id': inspection_key,
+            'warehouse_id': user['warehouse_id'],
+            'employee_id': user['employee_id'],
+        })
+        if existing is not None and isinstance(existing.get('live_analysis'), dict):
+            return {**existing['live_analysis'], 'inspection': serialize_inspection(existing)}
+        raise HTTPException(status_code=409, detail='This live inspection could not be saved safely') from None
+    except PyMongoError:
+        image_path.unlink(missing_ok=True)
+        raise
+    return _live_analysis_response(result, record)
 
 
 @router.post('')
