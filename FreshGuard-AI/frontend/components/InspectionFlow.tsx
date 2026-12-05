@@ -7,7 +7,7 @@ import { inspectImage } from "@/lib/api";
 import type { AIResult } from "@/lib/types";
 import InspectionResult from "./InspectionResult";
 
-export default function InspectionFlow() {
+export default function InspectionFlow({ orderId }: { orderId?: string } = {}) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState("");
@@ -52,7 +52,7 @@ export default function InspectionFlow() {
     setLoading(true);
     setError("");
     try {
-      setResult(await inspectImage(file));
+      setResult(await inspectImage(file, orderId));
     } catch (inspectionError) {
       setError(inspectionError instanceof Error ? inspectionError.message : "Inspection could not be completed.");
     } finally {

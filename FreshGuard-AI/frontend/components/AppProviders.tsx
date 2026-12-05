@@ -75,7 +75,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
   const hydrated = useSyncExternalStore(() => () => {}, () => true, () => false);
 
   useEffect(() => {
-    if (pathname !== "/login" && !hasBackendSession()) {
+    if (pathname !== "/login" && pathname !== "/track" && !hasBackendSession()) {
       router.replace("/login");
     }
   }, [pathname, router]);
@@ -95,7 +95,7 @@ export function AppProviders({ children }: { children: React.ReactNode }) {
   }), [router, user]);
 
   const shouldRenderChildren = hydrated
-    && (pathname === "/login" || typeof window === "undefined" || hasBackendSession());
+    && (pathname === "/login" || pathname === "/track" || typeof window === "undefined" || hasBackendSession());
 
   return (
     <StateContext.Provider value={value}>

@@ -1,26 +1,27 @@
 export type Status = "Fresh" | "Needs Review" | "Rejected";
 export type Decision = "ACCEPT" | "REVIEW" | "REJECT";
 export type InspectionType = "Single Produce" | "Cardboard" | "Live Camera";
-export type TomatoLabel = "FRESH" | "ROTTEN" | "UNCERTAIN";
-
-export type TomatoBoundingBox = {
+export type ProduceBoundingBox = {
   x_min: number;
   y_min: number;
   x_max: number;
   y_max: number;
 };
 
-export type TomatoAnalysis = {
-  label: TomatoLabel;
+export type LiveProduceAnalysis = {
+  produce_type: string;
+  freshness: "Fresh" | "Rotten" | "Partially Rotten" | "Uncertain";
+  quality_score: number;
+  inspection_decision: "Accept" | "Review" | "Reject";
   confidence: number;
   explanation: string;
   visible_defects: string[];
-  tomato_detected: boolean;
-  bounding_box: TomatoBoundingBox | null;
+  bounding_box: ProduceBoundingBox | null;
 };
 
 export type Inspection = {
   inspectionId: string;
+  orderId?: string | null;
   product: string;
   batch: string;
   employee: string;

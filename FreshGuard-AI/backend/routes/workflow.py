@@ -33,6 +33,76 @@ def _require_role(user: dict[str, object], *roles: str) -> None:
         raise HTTPException(status_code=403, detail='You are not authorized to perform this action')
 
 
+def _belongs_to_rider(dispatch: dict[str, object], user: dict[str, object]) -> bool:
+    employee_id = user.get('employee_id')
+    return (
+        isinstance(employee_id, str)
+        and bool(employee_id)
+        and (
+            employee_id == dispatch.get('rider_id')
+            or employee_id == dispatch.get('rider_employee_id')
+        )
+    )
+
+
+def _require_dispatch_read_access(
+    dispatch: dict[str, object],
+    user: dict[str, object],
+    *,
+    quality_data: bool = False,
+) -> None:
+    role = user.get('role')
+    if role in {'ADMIN', 'DISPATCH_MANAGER'} or (quality_data and role == 'QUALITY_MANAGER'):
+        return
+    if role == 'RIDER' and _belongs_to_rider(dispatch, user):
+        return
+    raise HTTPException(status_code=403, detail='You are not authorized to view this delivery')
+
+
+def _project_document(record: dict[str, object], fields: set[str]) -> dict[str, object]:
+    return {key: value for key, value in serialize_document(record).items() if key in fields}
+
+
+def _serialize_order_for_role(record: dict[str, object], role: object) -> dict[str, object]:
+    if role == 'ADMIN':
+        return serialize_order(record)
+    if role == 'WAREHOUSE_EMPLOYEE':
+        fields = {
+            'order_id', 'order_number', 'items', 'priority', 'inspection_status',
+            'inspection_decision', 'packing_status', 'dispatch_status', 'created_at', 'updated_at',
+        }
+    elif role == 'QUALITY_MANAGER':
+        fields = {
+            'order_id', 'order_number', 'items', 'inspection_status', 'inspection_decision',
+            'inspection_confidence', 'inspection_id', 'created_at',
+        }
+    else:
+        fields = {
+            'order_id', 'order_number', 'items', 'inspection_decision',
+            'inspection_status', 'packing_status', 'dispatch_status', 'created_at',
+        }
+    return _project_document(record, fields)
+
+
+def _serialize_dispatch_for_role(record: dict[str, object], role: object) -> dict[str, object]:
+    if role == 'ADMIN':
+        return serialize_document(record)
+    if role == 'DISPATCH_MANAGER':
+        fields = {
+            'dispatch_id', 'order_id', 'order_number', 'rider_id', 'rider_name', 'route',
+            'priority', 'status', 'integrity_score', 'expected_delivery_at', 'dispatched_at',
+            'delivered_at',
+        }
+    elif role == 'QUALITY_MANAGER':
+        fields = {'dispatch_id', 'order_number', 'status', 'expected_delivery_at'}
+    else:
+        fields = {
+            'dispatch_id', 'order_number', 'rider_name', 'route', 'status',
+            'expected_delivery_at', 'dispatched_at', 'delivered_at',
+        }
+    return _project_document(record, fields)
+
+
 def _require_trusted_device(source: str, device_token: Optional[str]) -> None:
     if source == 'DEMO':
         return
@@ -88,6 +158,8 @@ def _alert(
 def _alert_role_filter(user: dict[str, object]) -> dict[str, object]:
     if user.get('role') == 'DISPATCH_MANAGER':
         return {'category': {'$in': ['DELIVERY', 'TEMPERATURE', 'TRANSIT']}}
+    if user.get('role') == 'QUALITY_MANAGER':
+        return {'category': {'$in': ['QUALITY', 'TEMPERATURE', 'TRANSIT']}}
     return {}
 
 
@@ -185,6 +257,15 @@ def validate_dispatch_eligibility(order: dict[str, object]) -> None:
         raise HTTPException(status_code=409, detail='Order is already dispatched or no longer eligible')
 
 
+def allowed_dispatch_transitions(status: str) -> set[str]:
+    return {
+        'ASSIGNED': {'DISPATCHED', 'CANCELLED'},
+        'DISPATCHED': {'IN_TRANSIT', 'DELAYED', 'CANCELLED'},
+        'IN_TRANSIT': {'DELAYED', 'DELIVERED', 'FAILED'},
+        'DELAYED': {'IN_TRANSIT', 'DELIVERED', 'FAILED', 'CANCELLED'},
+    }.get(status, set())
+
+
 @router.post('/api/orders', status_code=201)
 def create_order(
     payload: OrderCreate,
@@ -229,12 +310,18 @@ def list_orders(
     db: Database[dict[str, object]] = Depends(get_db),
     user: dict[str, object] = Depends(get_current_user),
 ):
+    _require_role(user, 'ADMIN', 'WAREHOUSE_EMPLOYEE', 'PACKING_OPERATOR', 'QUALITY_MANAGER')
     query: dict[str, object] = {'warehouse_id': user['warehouse_id']}
     if status:
         query['dispatch_status'] = status
     total = db.orders.count_documents(query)
     rows = db.orders.find(query).sort('created_at', -1).skip((page - 1) * limit).limit(limit)
-    return {'data': [serialize_order(row) for row in rows], 'total': total, 'page': page, 'limit': limit}
+    return {
+        'data': [_serialize_order_for_role(row, user.get('role')) for row in rows],
+        'total': total,
+        'page': page,
+        'limit': limit,
+    }
 
 
 @router.get('/api/packing')
@@ -309,7 +396,14 @@ def list_riders(
     db: Database[dict[str, object]] = Depends(get_db),
     user: dict[str, object] = Depends(get_current_user),
 ):
-    return {'data': [serialize_document(row) for row in db.riders.find({'warehouse_id': user['warehouse_id'], 'is_active': True})]}
+    _require_role(user, 'ADMIN', 'DISPATCH_MANAGER')
+    riders = db.riders.find({'warehouse_id': user['warehouse_id'], 'is_active': True})
+    if user.get('role') == 'ADMIN':
+        data = [serialize_document(row) for row in riders]
+    else:
+        fields = {'rider_id', 'name', 'phone', 'availability', 'is_active'}
+        data = [_project_document(row, fields) for row in riders]
+    return {'data': data}
 
 
 @router.get('/api/riders/{rider_id}/performance')
@@ -494,12 +588,20 @@ def list_dispatches(
     db: Database[dict[str, object]] = Depends(get_db),
     user: dict[str, object] = Depends(get_current_user),
 ):
+    role = user.get('role')
+    _require_role(user, 'ADMIN', 'DISPATCH_MANAGER', 'QUALITY_MANAGER', 'RIDER')
     query: dict[str, object] = {'warehouse_id': user['warehouse_id']}
+    if role == 'RIDER':
+        employee_id = user.get('employee_id')
+        if not isinstance(employee_id, str) or not employee_id:
+            raise HTTPException(status_code=403, detail='Rider identity is not available')
+        query['$or'] = [{'rider_id': employee_id}, {'rider_employee_id': employee_id}]
     if status:
         if status not in DISPATCH_STATUSES:
             raise HTTPException(status_code=422, detail='Unknown dispatch status')
         query['status'] = status
-    return {'data': [serialize_document(row) for row in db.dispatches.find(query).sort('created_at', -1)]}
+    rows = db.dispatches.find(query).sort('created_at', -1)
+    return {'data': [_serialize_dispatch_for_role(row, role) for row in rows]}
 
 
 @router.get('/api/dispatch/eligible')
@@ -507,13 +609,15 @@ def list_dispatch_eligible_orders(
     db: Database[dict[str, object]] = Depends(get_db),
     user: dict[str, object] = Depends(get_current_user),
 ):
+    _require_role(user, 'ADMIN', 'DISPATCH_MANAGER')
     rows = db.orders.find({
         'warehouse_id': user['warehouse_id'],
         'packing_status': 'COMPLETED',
         'dispatch_status': {'$in': ['NOT_DISPATCHED', 'READY_FOR_DISPATCH']},
         '$or': [{'inspection_decision': 'ACCEPT'}, {'review_approved': True}],
     }).sort('created_at', 1)
-    return {'data': [serialize_order(row) for row in rows]}
+    fields = {'order_id', 'order_number', 'priority'}
+    return {'data': [_project_document(row, fields) for row in rows]}
 
 
 @router.get('/api/dispatch/{dispatch_id}')
@@ -525,7 +629,8 @@ def get_dispatch(
     row = db.dispatches.find_one({'dispatch_id': dispatch_id, 'warehouse_id': user['warehouse_id']})
     if row is None:
         raise HTTPException(status_code=404, detail='Dispatch not found')
-    return serialize_document(row)
+    _require_dispatch_read_access(row, user, quality_data=True)
+    return _serialize_dispatch_for_role(row, user.get('role'))
 
 
 @router.patch('/api/dispatch/{dispatch_id}/status')
@@ -541,13 +646,7 @@ def update_dispatch_status(
         raise HTTPException(status_code=404, detail='Dispatch not found')
     if user.get('role') == 'RIDER' and dispatch.get('rider_id') != user.get('employee_id') and dispatch.get('rider_employee_id') != user.get('employee_id'):
         raise HTTPException(status_code=403, detail='Riders may update only their assigned dispatches')
-    transitions = {
-        'ASSIGNED': {'DISPATCHED', 'CANCELLED'},
-        'DISPATCHED': {'IN_TRANSIT', 'DELAYED', 'CANCELLED'},
-        'IN_TRANSIT': {'DELAYED', 'DELIVERED', 'FAILED'},
-        'DELAYED': {'IN_TRANSIT', 'DELIVERED', 'FAILED', 'CANCELLED'},
-    }
-    if payload.status not in transitions.get(str(dispatch['status']), set()):
+    if payload.status not in allowed_dispatch_transitions(str(dispatch['status'])):
         raise HTTPException(status_code=409, detail='Invalid dispatch status transition')
     now = _now()
     _record_status(dispatch, payload.status, user)
@@ -581,8 +680,19 @@ def get_delivery(
     dispatch = db.dispatches.find_one({'dispatch_id': dispatch_id, 'warehouse_id': user['warehouse_id']})
     if dispatch is None:
         raise HTTPException(status_code=404, detail='Delivery not found')
-    latest = db.delivery_tracking.find_one({'dispatch_id': dispatch_id}, sort=[('created_at', -1)])
-    return {'dispatch': serialize_document(dispatch), 'latest_location': serialize_document(latest) if latest else None,
+    _require_dispatch_read_access(dispatch, user)
+    latest = db.delivery_tracking.find_one(
+        {'dispatch_id': dispatch_id, 'warehouse_id': user['warehouse_id']},
+        sort=[('created_at', -1)],
+    )
+    latest_location = None
+    if latest is not None:
+        latest_location = (
+            serialize_document(latest)
+            if user.get('role') == 'ADMIN'
+            else _project_document(latest, {'latitude', 'longitude', 'source', 'created_at'})
+        )
+    return {'dispatch': _serialize_dispatch_for_role(dispatch, user.get('role')), 'latest_location': latest_location,
             'location_source': latest.get('source') if latest else None}
 
 
@@ -595,9 +705,14 @@ def get_delivery_history(
     dispatch = db.dispatches.find_one({'dispatch_id': dispatch_id, 'warehouse_id': user['warehouse_id']})
     if dispatch is None:
         raise HTTPException(status_code=404, detail='Delivery not found')
-    locations = db.delivery_tracking.find(
-        {'dispatch_id': dispatch_id, 'warehouse_id': user['warehouse_id']}
-    ).sort('created_at', 1).limit(1000)
+    _require_dispatch_read_access(dispatch, user, quality_data=True)
+    locations = (
+        []
+        if user.get('role') == 'QUALITY_MANAGER'
+        else db.delivery_tracking.find(
+            {'dispatch_id': dispatch_id, 'warehouse_id': user['warehouse_id']}
+        ).sort('created_at', 1).limit(1000)
+    )
     temperatures = db.temperature_readings.find(
         {'dispatch_id': dispatch_id, 'warehouse_id': user['warehouse_id']}
     ).sort('created_at', 1).limit(1000)
@@ -605,7 +720,15 @@ def get_delivery_history(
         {'dispatch_id': dispatch_id, 'warehouse_id': user['warehouse_id']}
     ).sort('created_at', 1).limit(1000)
     return {
-        'locations': [serialize_document(row) for row in locations],
+        'locations': (
+            []
+            if user.get('role') == 'QUALITY_MANAGER'
+            else [
+                serialize_document(row) if user.get('role') == 'ADMIN'
+                else _project_document(row, {'latitude', 'longitude', 'source', 'created_at'})
+                for row in locations
+            ]
+        ),
         'temperatures': [serialize_document(row) for row in temperatures],
         'events': [serialize_document(row) for row in events],
     }
@@ -698,8 +821,10 @@ def get_temperature_history(
     db: Database[dict[str, object]] = Depends(get_db),
     user: dict[str, object] = Depends(get_current_user),
 ):
-    if db.dispatches.find_one({'dispatch_id': dispatch_id, 'warehouse_id': user['warehouse_id']}) is None:
+    dispatch = db.dispatches.find_one({'dispatch_id': dispatch_id, 'warehouse_id': user['warehouse_id']})
+    if dispatch is None:
         raise HTTPException(status_code=404, detail='Dispatch not found')
+    _require_dispatch_read_access(dispatch, user, quality_data=True)
     rows = db.temperature_readings.find({'dispatch_id': dispatch_id, 'warehouse_id': user['warehouse_id']}).sort('created_at', -1).limit(500)
     return {'data': [serialize_document(row) for row in rows]}
 
@@ -756,8 +881,10 @@ def list_transit_events(
     db: Database[dict[str, object]] = Depends(get_db),
     user: dict[str, object] = Depends(get_current_user),
 ):
-    if db.dispatches.find_one({'dispatch_id': dispatch_id, 'warehouse_id': user['warehouse_id']}) is None:
+    dispatch = db.dispatches.find_one({'dispatch_id': dispatch_id, 'warehouse_id': user['warehouse_id']})
+    if dispatch is None:
         raise HTTPException(status_code=404, detail='Dispatch not found')
+    _require_dispatch_read_access(dispatch, user, quality_data=True)
     rows = db.transit_events.find({'dispatch_id': dispatch_id, 'warehouse_id': user['warehouse_id']}).sort('created_at', -1)
     return {'data': [serialize_document(row) for row in rows]}
 

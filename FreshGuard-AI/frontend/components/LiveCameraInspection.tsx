@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Image from "next/image";
 import {
   AlertTriangle,
   Camera,
@@ -13,10 +14,16 @@ import {
   Square,
 } from "lucide-react";
 import { inspectLiveFrame } from "@/lib/api";
-import type { Inspection, TomatoAnalysis, TomatoLabel } from "@/lib/types";
+import type { Inspection, LiveProduceAnalysis } from "@/lib/types";
 
 const SCAN_INTERVAL_MS = 2500;
 const MAX_FRAME_WIDTH = 960;
+
+type CapturedFrame = {
+  blob: Blob;
+  width: number;
+  height: number;
+};
 
 function cameraErrorMessage(error: unknown): string {
   if (error instanceof DOMException) {
@@ -33,7 +40,7 @@ function cameraErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "The camera could not be started.";
 }
 
-function captureJpeg(video: HTMLVideoElement): Promise<Blob> {
+function captureJpeg(video: HTMLVideoElement): Promise<CapturedFrame> {
   if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !video.videoWidth || !video.videoHeight) {
     return Promise.reject(new Error("The camera is still starting. Wait for the preview and try again."));
   }
@@ -47,8 +54,11 @@ function captureJpeg(video: HTMLVideoElement): Promise<Blob> {
   return new Promise((resolve, reject) => {
     canvas.toBlob(
       (blob) => {
-        if (blob?.type === "image/jpeg") resolve(blob);
-        else reject(new Error("This browser could not encode the camera frame as JPEG."));
+        if (blob?.type === "image/jpeg") {
+          resolve({ blob, width: canvas.width, height: canvas.height });
+        } else {
+          reject(new Error("This browser could not encode the camera frame as JPEG."));
+        }
       },
       "image/jpeg",
       0.82,
@@ -56,17 +66,13 @@ function captureJpeg(video: HTMLVideoElement): Promise<Blob> {
   });
 }
 
-function labelCopy(label: TomatoLabel): string {
-  if (label === "FRESH") return "GREEN · FRESH";
-  if (label === "ROTTEN") return "RED · ROTTEN";
-  return "YELLOW · UNCERTAIN";
-}
-
-export default function LiveCameraInspection() {
+export default function LiveCameraInspection({ orderId }: { orderId?: string } = {}) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const cameraSessionRef = useRef(0);
   const inFlightRef = useRef(false);
   const latestFrameRef = useRef<Blob | null>(null);
+  const framePreviewUrlRef = useRef<string | null>(null);
   const saveKeyRef = useRef<string | null>(null);
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [cameraReady, setCameraReady] = useState(false);
@@ -74,10 +80,21 @@ export default function LiveCameraInspection() {
   const [scanning, setScanning] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [analysis, setAnalysis] = useState<TomatoAnalysis | null>(null);
+  const [analysis, setAnalysis] = useState<LiveProduceAnalysis | null>(null);
   const [savedInspection, setSavedInspection] = useState<Inspection | null>(null);
   const [latestFrameAvailable, setLatestFrameAvailable] = useState(false);
+  const [framePreviewUrl, setFramePreviewUrl] = useState<string | null>(null);
+  const [frameDimensions, setFrameDimensions] = useState<{ width: number; height: number } | null>(null);
+  const [analyzedAt, setAnalyzedAt] = useState<string | null>(null);
   const [error, setError] = useState("");
+
+  const clearFramePreview = useCallback(() => {
+    if (framePreviewUrlRef.current) URL.revokeObjectURL(framePreviewUrlRef.current);
+    framePreviewUrlRef.current = null;
+    setFramePreviewUrl(null);
+    setFrameDimensions(null);
+    setAnalyzedAt(null);
+  }, []);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -93,6 +110,7 @@ export default function LiveCameraInspection() {
   useEffect(() => () => {
     streamRef.current?.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
+    if (framePreviewUrlRef.current) URL.revokeObjectURL(framePreviewUrlRef.current);
   }, []);
 
   const startCamera = useCallback(async () => {
@@ -114,20 +132,24 @@ export default function LiveCameraInspection() {
           height: { ideal: 720 },
         },
       });
+      cameraSessionRef.current += 1;
       streamRef.current = nextStream;
       setStream(nextStream);
       setCameraReady(false);
+      setScanning(false);
       setAnalysis(null);
       setSavedInspection(null);
       setLatestFrameAvailable(false);
       latestFrameRef.current = null;
       saveKeyRef.current = null;
+      clearFramePreview();
     } catch (cameraError) {
       setError(cameraErrorMessage(cameraError));
     }
-  }, []);
+  }, [clearFramePreview]);
 
   const stopCamera = useCallback(() => {
+    cameraSessionRef.current += 1;
     setScanning(false);
     setCameraReady(false);
     streamRef.current?.getTracks().forEach((track) => track.stop());
@@ -138,23 +160,34 @@ export default function LiveCameraInspection() {
     setLatestFrameAvailable(false);
     latestFrameRef.current = null;
     saveKeyRef.current = null;
-  }, []);
+    clearFramePreview();
+  }, [clearFramePreview]);
 
   const scanNow = useCallback(async () => {
     const video = videoRef.current;
     if (!streamRef.current || !video || !cameraReady || inFlightRef.current) return;
+    const cameraSession = cameraSessionRef.current;
+    const scannedStream = streamRef.current;
     inFlightRef.current = true;
     setAnalyzing(true);
     setError("");
     try {
-      const frame = await captureJpeg(video);
-      const result = await inspectLiveFrame(frame);
-      latestFrameRef.current = frame;
+      const capturedFrame = await captureJpeg(video);
+      const result = await inspectLiveFrame(capturedFrame.blob);
+      if (cameraSession !== cameraSessionRef.current || streamRef.current !== scannedStream) return;
+      const previewUrl = URL.createObjectURL(capturedFrame.blob);
+      if (framePreviewUrlRef.current) URL.revokeObjectURL(framePreviewUrlRef.current);
+      framePreviewUrlRef.current = previewUrl;
+      setFramePreviewUrl(previewUrl);
+      setFrameDimensions({ width: capturedFrame.width, height: capturedFrame.height });
+      setAnalyzedAt(new Date().toLocaleTimeString());
+      latestFrameRef.current = capturedFrame.blob;
       setLatestFrameAvailable(true);
       setAnalysis(result.analysis);
       setSavedInspection(null);
       saveKeyRef.current = null;
     } catch (scanError) {
+      if (cameraSession !== cameraSessionRef.current || streamRef.current !== scannedStream) return;
       setScanning(false);
       setError(scanError instanceof Error ? scanError.message : "Frame analysis failed. Try Scan Now again.");
     } finally {
@@ -176,13 +209,15 @@ export default function LiveCameraInspection() {
   const saveInspection = useCallback(async () => {
     const frame = latestFrameRef.current;
     if (!frame || !analysis || inFlightRef.current) return;
+    const cameraSession = cameraSessionRef.current;
     inFlightRef.current = true;
     setSaving(true);
     setError("");
     const idempotencyKey = saveKeyRef.current ?? crypto.randomUUID();
     saveKeyRef.current = idempotencyKey;
     try {
-      const result = await inspectLiveFrame(frame, idempotencyKey);
+      const result = await inspectLiveFrame(frame, idempotencyKey, orderId);
+      if (cameraSession !== cameraSessionRef.current) return;
       setAnalysis(result.analysis);
       setSavedInspection(result.inspection ?? null);
       setScanning(false);
@@ -190,25 +225,22 @@ export default function LiveCameraInspection() {
         setError("The live analysis completed, but no saved inspection was returned. Please try saving again.");
       }
     } catch (saveError) {
+      if (cameraSession !== cameraSessionRef.current) return;
       setError(saveError instanceof Error ? saveError.message : "The inspection could not be saved.");
     } finally {
       inFlightRef.current = false;
       setSaving(false);
     }
-  }, [analysis]);
-
-  const box = analysis?.tomato_detected ? analysis.bounding_box : null;
-  const labelClass = analysis?.label.toLowerCase() ?? "uncertain";
-  const displayLabel = analysis ? labelCopy(analysis.label) : "YELLOW · ANALYZING";
+  }, [analysis, orderId]);
 
   return (
-    <section className="live-camera-flow" aria-label="Live camera tomato inspection">
+    <section className="live-camera-flow" aria-label="Live camera produce inspection">
       <div className="live-camera-layout">
         <div className="live-camera-main panel">
           <div className="live-camera-heading">
             <div>
               <p className="eyebrow">Gemini Vision · Live camera</p>
-              <h2>Tomato freshness scan</h2>
+              <h2>Produce quality scan</h2>
             </div>
             <span className={`live-status ${scanning ? "is-scanning" : ""}`}>
               <span />{scanning ? "Scanning" : stream ? "Camera ready" : "Camera off"}
@@ -236,34 +268,6 @@ export default function LiveCameraInspection() {
                   aria-label="Live camera preview"
                 />
                 {scanning && <div className="live-scan-sweep" aria-hidden="true" />}
-                {box && (
-                  <div
-                    className={`tomato-box tomato-box-${labelClass}`}
-                    style={{
-                      left: `${box.x_min / 10}%`,
-                      top: `${box.y_min / 10}%`,
-                      width: `${(box.x_max - box.x_min) / 10}%`,
-                      height: `${(box.y_max - box.y_min) / 10}%`,
-                    }}
-                    aria-label="Approximate tomato location in the latest analyzed frame"
-                  >
-                    <span
-                      className={`tomato-box-label tomato-box-label-${labelClass}`}
-                      style={{ left: 0, top: 0 }}
-                    >
-                      {displayLabel}{analysis && ` · ${Math.round(analysis.confidence)}%`}
-                    </span>
-                  </div>
-                )}
-                {!box && analysis && (
-                  <div className={`tomato-result-overlay tomato-result-${labelClass}`}>
-                    <strong>{displayLabel}</strong>
-                    <span>{analysis.tomato_detected
-                      ? `Estimated confidence ${Math.round(analysis.confidence)}%`
-                      : "No tomato detected"}
-                    </span>
-                  </div>
-                )}
                 {analyzing && (
                   <div className="live-analyzing-indicator">
                     <LoaderCircle size={15} /> Analyzing frame
@@ -317,25 +321,53 @@ export default function LiveCameraInspection() {
         <aside className="live-camera-details panel">
           <div className="side-icon"><ScanLine size={20} /></div>
           <p className="eyebrow">Latest frame analysis</p>
-          <h2>{analysis ? labelCopy(analysis.label) : "Ready when you are"}</h2>
+          <h2>{analysis ? analysis.produce_type : "Ready when you are"}</h2>
           {analysis ? (
             <>
-              <p className="live-analysis-explanation">{analysis.explanation}</p>
-              <div className="live-confidence">
-                <span>Estimated AI confidence</span>
-                <strong>{Math.round(analysis.confidence)}%</strong>
-              </div>
-              {analysis.visible_defects.length > 0 && (
-                <div className="live-defects">
-                  <strong>Visible defects</strong>
-                  <ul>{analysis.visible_defects.map((defect, index) => <li key={`${defect}-${index}`}>{defect}</li>)}</ul>
+              {framePreviewUrl && (
+                <div className="live-frame-result">
+                  <Image
+                    className="live-frame-image"
+                    src={framePreviewUrl}
+                    width={frameDimensions?.width ?? MAX_FRAME_WIDTH}
+                    height={frameDimensions?.height ?? MAX_FRAME_WIDTH}
+                    unoptimized
+                    alt="Exact camera frame used for this produce analysis"
+                  />
+                  <span>Analyzed frame{analyzedAt ? ` · ${analyzedAt}` : ""}</span>
                 </div>
               )}
-              <p className="live-honesty-note">Visual estimate only. A regular camera cannot establish internal rot; confidence is not calibrated.</p>
+              <div className="live-result-grid">
+                <div className="live-result-field">
+                  <span>Freshness</span>
+                  <strong>{analysis.freshness}</strong>
+                </div>
+                <div className="live-result-field">
+                  <span>Inspection decision</span>
+                  <strong className={`live-decision-${analysis.inspection_decision.toLowerCase()}`}>
+                    {analysis.inspection_decision}
+                  </strong>
+                </div>
+              </div>
+              <div className="live-quality-score">
+                <span>Quality score</span>
+                <strong>{analysis.quality_score}/100</strong>
+              </div>
+              {analysis.freshness === "Uncertain" && (
+                <p className="live-neutral-score">Neutral placeholder score; the visible condition could not be assessed reliably.</p>
+              )}
+              <p className="live-analysis-explanation">{analysis.explanation}</p>
+              <div className="live-defects">
+                <strong>Visible defects</strong>
+                {analysis.visible_defects.length > 0 ? (
+                  <ul>{analysis.visible_defects.map((defect, index) => <li key={`${defect}-${index}`}>{defect}</li>)}</ul>
+                ) : <p>No visible defects observed in this frame.</p>}
+              </div>
+              <p className="live-honesty-note">Visual estimate only. An external camera cannot determine internal rot.</p>
             </>
           ) : (
             <p className="live-analysis-explanation">
-              Start scanning or capture one frame. Only analyzed frames update the result and overlay.
+              Start scanning or capture one frame. Every result stays paired with the exact frame that was analyzed.
             </p>
           )}
           {analysis && (

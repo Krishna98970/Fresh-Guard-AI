@@ -19,35 +19,48 @@ _SENSITIVE_VALUE_RE = re.compile(
 )
 
 
-class TomatoBoundingBox(BaseModel):
+class ProduceBoundingBox(BaseModel):
     x_min: int = Field(ge=0, le=1000)
     y_min: int = Field(ge=0, le=1000)
     x_max: int = Field(ge=0, le=1000)
     y_max: int = Field(ge=0, le=1000)
 
     @model_validator(mode='after')
-    def validate_bounds(self) -> TomatoBoundingBox:
+    def validate_bounds(self) -> ProduceBoundingBox:
         if self.x_max <= self.x_min or self.y_max <= self.y_min:
             raise ValueError('Bounding box must have positive width and height')
         return self
 
 
-class TomatoAnalysis(BaseModel):
-    label: Literal['FRESH', 'ROTTEN', 'UNCERTAIN']
+class LiveProduceAnalysis(BaseModel):
+    produce_type: str = Field(min_length=1, max_length=80)
+    freshness: Literal['Fresh', 'Rotten', 'Partially Rotten', 'Uncertain']
+    quality_score: int = Field(ge=0, le=100)
+    inspection_decision: Literal['Accept', 'Review', 'Reject']
     confidence: float = Field(ge=0, le=100)
     explanation: str = Field(min_length=1, max_length=500)
     visible_defects: list[str] = Field(max_length=20)
-    tomato_detected: bool
-    bounding_box: TomatoBoundingBox | None
+    bounding_box: ProduceBoundingBox | None
 
     @model_validator(mode='after')
-    def normalize_missing_tomato(self) -> TomatoAnalysis:
-        if not self.tomato_detected:
-            self.label = 'UNCERTAIN'
+    def normalize_uncertain_analysis(self) -> LiveProduceAnalysis:
+        self.produce_type = self.produce_type.strip()
+        self.explanation = self.explanation.strip()
+        if not self.produce_type or self.produce_type.casefold() in {'unknown', 'uncertain', 'not visible'}:
+            self.produce_type = 'Unknown'
+            self.freshness = 'Uncertain'
+            self.quality_score = 50
+            self.inspection_decision = 'Review'
+            self.confidence = min(self.confidence, 50)
             self.bounding_box = None
             self.visible_defects = []
-            if not self.explanation.strip():
-                self.explanation = 'No tomato is clearly visible in this frame.'
+            self.explanation = 'No produce type can be identified reliably from the visible frame.'
+        elif self.freshness == 'Uncertain':
+            self.quality_score = 50
+            self.inspection_decision = 'Review'
+            self.confidence = min(self.confidence, 50)
+        if not self.explanation:
+            raise ValueError('An evidence-based explanation is required')
         return self
 
 
@@ -55,16 +68,27 @@ class GeminiAnalysisError(Exception):
     pass
 
 
-_PROMPT = """Analyze this single live camera frame for one visible tomato.
-Return only the requested structured JSON. Classify visible external freshness cues
-as FRESH, ROTTEN, or UNCERTAIN. If no tomato is visible, or the image is blurry,
-obstructed, or unclear, use UNCERTAIN. Do not claim to detect internal rot from an
-ordinary camera image. Confidence is an approximate AI estimate, not a calibrated
-probability. List only visible defects. If a tomato is clearly visible, return its
-approximate bounding box as integer coordinates normalized from 0 to 1000:
-x_min, y_min, x_max, y_max, with (0, 0) at the top-left. Return null if its location
-cannot be estimated reliably. If no tomato is visible, set tomato_detected false,
-label UNCERTAIN, bounding_box null, and visible_defects to an empty list."""
+_PROMPT = """Inspect all clearly visible produce in this single live camera frame.
+Return only the requested structured JSON. Identify its produce type; classify
+visible external freshness as Fresh, Rotten, Partially Rotten, or Uncertain; assign
+a visible-condition quality score from 0 to 100; list visible defects such as
+bruises, mold, cuts, discoloration, shriveling, or decay; choose Accept, Review,
+or Reject; and explain the decision using only visible evidence.
+
+Do not use produce identity alone to determine freshness. Do not claim internal rot
+can be detected from an external camera image. If the produce or its condition is
+obscured, blurry, or otherwise cannot be assessed reliably, classify it Uncertain,
+use quality_score 50 as a neutral placeholder (not a measured grade), and choose
+Review. If no produce type can be identified, use produce_type "Unknown", list no
+defects, and return no bounding box. Choose Accept only for visibly Fresh produce,
+Reject for clearly Rotten produce with visible evidence, and Review for all
+ambiguous or Partially Rotten cases.
+
+Confidence is an approximate estimate of how reliably the visible produce and its
+condition can be assessed, not a calibrated probability. List only defects visible
+in the frame. Return an approximate produce bounding box as integer coordinates
+normalized from 0 to 1000: x_min, y_min, x_max, y_max, with (0, 0) at the top-left.
+Return null if its location cannot be estimated reliably."""
 
 
 def _safe_diagnostic_value(value: object) -> int | str | None:
@@ -115,13 +139,13 @@ def _generate_response(image_bytes: bytes):
             ],
             config=types.GenerateContentConfig(
                 response_mime_type='application/json',
-                response_schema=TomatoAnalysis,
+                response_schema=LiveProduceAnalysis,
                 temperature=0,
             ),
         )
 
 
-def analyze_tomato_frame(image_bytes: bytes) -> TomatoAnalysis:
+def analyze_live_frame(image_bytes: bytes) -> LiveProduceAnalysis:
     if not settings.gemini_api_key.strip():
         raise GeminiAnalysisError('Live camera analysis is not configured on this server.')
     if not settings.gemini_model.strip():
@@ -142,7 +166,7 @@ def analyze_tomato_frame(image_bytes: bytes) -> TomatoAnalysis:
     if not response.text:
         raise GeminiAnalysisError('Gemini returned an empty analysis. Try scanning the frame again.')
     try:
-        return TomatoAnalysis.model_validate_json(response.text)
+        return LiveProduceAnalysis.model_validate_json(response.text)
     except ValidationError:
         logger.warning('Gemini returned a frame analysis that failed schema validation')
         raise GeminiAnalysisError('Gemini returned an invalid analysis. Try scanning the frame again.') from None

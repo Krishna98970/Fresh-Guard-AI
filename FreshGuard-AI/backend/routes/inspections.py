@@ -17,7 +17,7 @@ from core.database import get_db
 from dependencies.auth import get_current_user
 from services.image_service import validate_and_save
 from services.inspection_service import inspect_image
-from services.gemini_service import GeminiAnalysisError, TomatoAnalysis, analyze_tomato_frame
+from services.gemini_service import GeminiAnalysisError, LiveProduceAnalysis, analyze_live_frame
 from routes.workflow import _alert, _require_role, recommend_packaging
 
 router = APIRouter(prefix='/api/inspections', tags=['Inspections'])
@@ -44,17 +44,8 @@ def _validate_live_jpeg(contents: bytes) -> None:
         raise HTTPException(status_code=400, detail='The uploaded camera frame is not a valid JPEG') from exc
 
 
-def _live_decision(result: TomatoAnalysis) -> tuple[str, float]:
-    confidence = result.confidence
-    if result.label == 'FRESH' and confidence / 100 >= settings.accept_threshold:
-        return 'ACCEPT', confidence
-    if result.label == 'ROTTEN' and confidence / 100 >= settings.review_threshold:
-        return 'REJECT', 100 - confidence
-    return 'REVIEW', confidence if result.label != 'ROTTEN' else 100 - confidence
-
-
 def _live_analysis_response(
-    result: TomatoAnalysis,
+    result: LiveProduceAnalysis,
     inspection: dict[str, object] | None = None,
 ) -> dict[str, object]:
     response = result.model_dump()
@@ -62,11 +53,30 @@ def _live_analysis_response(
     return response
 
 
+def _existing_live_save_response(
+    existing: dict[str, object] | None,
+    user: dict[str, object],
+    order_id: Optional[str],
+) -> dict[str, object] | None:
+    if existing is None:
+        return None
+    if (
+        existing.get('warehouse_id') != user.get('warehouse_id')
+        or existing.get('employee_id') != user.get('employee_id')
+        or existing.get('order_id') != order_id
+        or existing.get('inspection_type') != 'live'
+        or not isinstance(existing.get('live_analysis'), dict)
+    ):
+        raise HTTPException(status_code=409, detail='This idempotency key is already associated with another inspection')
+    return {**existing['live_analysis'], 'inspection': serialize_inspection(existing)}
+
+
 @router.post('/live-predict')
 async def predict_live_frame(
     frame: UploadFile = File(...),
     save_result: bool = Form(False),
     idempotency_key: Optional[str] = Form(None),
+    order_id: Optional[str] = Form(None),
     db: Database[dict[str, object]] = Depends(get_db),
     user: dict[str, object] = Depends(get_current_user),
 ):
@@ -84,16 +94,21 @@ async def predict_live_frame(
             inspection_key = f'live:{UUID(idempotency_key)}'
         except ValueError as exc:
             raise HTTPException(status_code=422, detail='idempotency_key must be a UUID') from exc
-        existing = db.inspections.find_one({
-            '_id': inspection_key,
-            'warehouse_id': user['warehouse_id'],
-            'employee_id': user['employee_id'],
-        })
-        if existing is not None and isinstance(existing.get('live_analysis'), dict):
-            return {**existing['live_analysis'], 'inspection': serialize_inspection(existing)}
+        existing = db.inspections.find_one({'_id': inspection_key})
+        replay = _existing_live_save_response(existing, user, order_id)
+        if replay is not None:
+            return replay
+
+    order = None
+    if order_id:
+        order = db.orders.find_one({'order_id': order_id, 'warehouse_id': user['warehouse_id']})
+        if order is None:
+            raise HTTPException(status_code=404, detail='Order not found in this warehouse')
+        if order.get('inspection_status') != 'PENDING':
+            raise HTTPException(status_code=409, detail='Order is not awaiting inspection')
 
     try:
-        result = await run_in_threadpool(analyze_tomato_frame, contents)
+        result = await run_in_threadpool(analyze_live_frame, contents)
     except GeminiAnalysisError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -101,10 +116,9 @@ async def predict_live_frame(
         return _live_analysis_response(result)
 
     image_path = validate_and_save(contents, UPLOAD_DIR)
-    decision, quality_score = _live_decision(result)
     box = result.bounding_box
     detections = [] if box is None else [{
-        'label': 'tomato',
+        'label': result.produce_type,
         'confidence': result.confidence,
         'x': box.x_min / 10,
         'y': box.y_min / 10,
@@ -118,14 +132,14 @@ async def predict_live_frame(
         'warehouse_id': user['warehouse_id'],
         'inspection_type': 'live',
         'batch_id': None,
-        'order_id': None,
+        'order_id': order_id,
         'image_path': str(image_path),
-        'product': 'Tomato',
-        'condition': result.label.title(),
+        'product': result.produce_type,
+        'condition': result.freshness,
         'confidence': result.confidence,
-        'quality_score': quality_score,
+        'quality_score': result.quality_score,
         'grade': 'N/A',
-        'decision': decision,
+        'decision': result.inspection_decision.upper(),
         'decision_reason': result.explanation,
         'defects': result.visible_defects,
         'model_details': result.explanation,
@@ -137,17 +151,61 @@ async def predict_live_frame(
         db.inspections.insert_one(record)
     except DuplicateKeyError:
         image_path.unlink(missing_ok=True)
-        existing = db.inspections.find_one({
-            '_id': inspection_key,
-            'warehouse_id': user['warehouse_id'],
-            'employee_id': user['employee_id'],
-        })
-        if existing is not None and isinstance(existing.get('live_analysis'), dict):
-            return {**existing['live_analysis'], 'inspection': serialize_inspection(existing)}
+        existing = db.inspections.find_one({'_id': inspection_key})
+        replay = _existing_live_save_response(existing, user, order_id)
+        if replay is not None:
+            return replay
         raise HTTPException(status_code=409, detail='This live inspection could not be saved safely') from None
     except PyMongoError:
         image_path.unlink(missing_ok=True)
         raise
+    if order is not None:
+        now = record['created_at']
+        updated_order = db.orders.update_one(
+            {'order_id': order_id, 'warehouse_id': user['warehouse_id'], 'inspection_status': 'PENDING'},
+            {
+                '$set': {
+                    'inspection_status': 'COMPLETED',
+                    'inspection_id': record['inspection_id'],
+                    'inspection_decision': record['decision'],
+                    'inspection_confidence': record['confidence'],
+                    'updated_at': now,
+                    **({'packing_status': 'PENDING'} if record['decision'] == 'ACCEPT' else {}),
+                },
+                '$push': {
+                    'status_history': {
+                        'status': f'INSPECTION_{record["decision"]}',
+                        'changed_at': now,
+                        'changed_by': user['employee_id'],
+                    },
+                },
+            },
+        )
+        if not updated_order.matched_count:
+            db.inspections.delete_one({'inspection_id': record['inspection_id'], 'warehouse_id': user['warehouse_id']})
+            image_path.unlink(missing_ok=True)
+            raise HTTPException(status_code=409, detail='Order inspection was already completed')
+        if record['decision'] == 'ACCEPT':
+            existing_packing = db.packing_records.find_one({
+                'order_id': order_id,
+                'warehouse_id': user['warehouse_id'],
+            })
+            if existing_packing is None:
+                db.packing_records.insert_one({
+                    '_id': str(uuid4()),
+                    'packing_id': f'PACK-{uuid4().hex[:10].upper()}',
+                    'order_id': order_id,
+                    'warehouse_id': user['warehouse_id'],
+                    'status': 'PENDING',
+                    'recommendation': recommend_packaging(order),
+                    'created_at': now,
+                    'updated_at': now,
+                })
+        else:
+            severity = 'CRITICAL' if record['decision'] == 'REJECT' else 'WARNING'
+            _alert(db, user['warehouse_id'], 'QUALITY', severity,
+                   f'Order {order["order_number"]} inspection decision is {record["decision"]}.',
+                   order_id)
     return _live_analysis_response(result, record)
 
 

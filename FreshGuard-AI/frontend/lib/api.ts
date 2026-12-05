@@ -1,5 +1,5 @@
 import { inventory } from "./mockData";
-import type { AIResult, Inspection, InventoryItem, TomatoAnalysis, User } from "./types";
+import type { AIResult, Inspection, InventoryItem, LiveProduceAnalysis, User } from "./types";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 const AUTHENTICATION_FAILURES = new Set([
@@ -44,10 +44,21 @@ async function fetchApi(url: string, init?: RequestInit): Promise<Response> {
   }
 }
 
+export async function apiRequest(url: string, init?: RequestInit): Promise<Response> {
+  const headers = new Headers(init?.headers);
+  if (!headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${localStorage.getItem("freshguard-access-token") ?? ""}`);
+  }
+  const response = await fetchApi(`${API_URL}${url}`, { ...init, headers });
+  if (!response.ok) throw new Error(await errorMessage(response));
+  return response;
+}
+
 type BackendInspection = {
   inspection_id: string;
   inspection_type: "single" | "box" | "live";
   batch_id: string | null;
+  order_id: string | null;
   product: string;
   condition: string;
   confidence: number;
@@ -95,6 +106,7 @@ function mapInspection(record: BackendInspection): Inspection {
     : record.decision === "REJECT" ? "Rejected" : "Needs Review";
   return {
     inspectionId: record.inspection_id,
+    orderId: record.order_id,
     product: record.product,
     batch: record.batch_id ?? "—",
     employee: record.employee_id,
@@ -119,9 +131,11 @@ function mapInspection(record: BackendInspection): Inspection {
 export async function inspectLiveFrame(
   frame: Blob,
   idempotencyKey?: string,
-): Promise<{ analysis: TomatoAnalysis; inspection?: Inspection }> {
+  orderId?: string,
+): Promise<{ analysis: LiveProduceAnalysis; inspection?: Inspection }> {
   const formData = new FormData();
   formData.append("frame", frame, "live-frame.jpg");
+  if (orderId) formData.append("order_id", orderId);
   if (idempotencyKey) {
     formData.append("save_result", "true");
     formData.append("idempotency_key", idempotencyKey);
@@ -132,14 +146,16 @@ export async function inspectLiveFrame(
     headers: authHeaders(),
   });
   if (!response.ok) throw new Error(await errorMessage(response));
-  const result: TomatoAnalysis & { inspection: BackendInspection | null } = await response.json();
+  const result: LiveProduceAnalysis & { inspection: BackendInspection | null } = await response.json();
   return {
     analysis: {
-      label: result.label,
+      produce_type: result.produce_type,
+      freshness: result.freshness,
+      quality_score: result.quality_score,
+      inspection_decision: result.inspection_decision,
       confidence: result.confidence,
       explanation: result.explanation,
       visible_defects: result.visible_defects,
-      tomato_detected: result.tomato_detected,
       bounding_box: result.bounding_box,
     },
     ...(result.inspection ? { inspection: mapInspection(result.inspection) } : {}),
@@ -167,10 +183,11 @@ export async function loginToBackend(warehouseId: string, employeeId: string, pa
   return { accessToken: result.access_token, user };
 }
 
-export async function inspectImage(file: File): Promise<AIResult> {
+export async function inspectImage(file: File, orderId?: string): Promise<AIResult> {
   const formData = new FormData();
   formData.append("image", file);
   formData.append("inspection_type", "single");
+  if (orderId) formData.append("order_id", orderId);
   const response = await fetchApi(`${API_URL}/api/inspections`, {
     method: "POST",
     body: formData,

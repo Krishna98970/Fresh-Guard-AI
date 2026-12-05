@@ -4,11 +4,14 @@ import { useState } from "react";
 import { Camera, Image as ImageIcon } from "lucide-react";
 import InspectionFlow from "@/components/InspectionFlow";
 import LiveCameraInspection from "@/components/LiveCameraInspection";
+import { useSearchParams } from "next/navigation";
 
 type InspectionMode = "photo" | "live";
 
 export default function InspectionModes() {
   const [mode, setMode] = useState<InspectionMode>("photo");
+  const searchParams = useSearchParams();
+  const orderId = searchParams.get("orderId") ?? undefined;
 
   return (
     <div className="content-stack">
@@ -39,7 +42,7 @@ export default function InspectionModes() {
           <Camera size={17} /> Live Camera
         </button>
       </div>
-      {mode === "photo" ? <InspectionFlow /> : <LiveCameraInspection />}
+      {mode === "photo" ? <InspectionFlow orderId={orderId} /> : <LiveCameraInspection orderId={orderId} />}
     </div>
   );
 }
