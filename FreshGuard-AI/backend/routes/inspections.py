@@ -10,6 +10,7 @@ from fastapi.concurrency import run_in_threadpool
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, Field
 from pymongo.database import Database
+
 from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from core.config import settings
