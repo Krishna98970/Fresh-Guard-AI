@@ -16,6 +16,7 @@ export default function InspectionFlow() {
   const [error, setError] = useState("");
 
   function acceptFile(nextFile?: File) {
+    
     setError("");
     if (!nextFile) return;
     if (!nextFile.type.match(/image\/(jpeg|png|webp)/)) {
