@@ -151,6 +151,7 @@ def temperature_analytics(
     date_to: Optional[datetime] = None,
     db: Database[dict[str, object]] = Depends(get_db),
     user: dict[str, object] = Depends(get_current_user),
+    
 ):
     query = _date_query(user['warehouse_id'], date_from, date_to)
     if dispatch_id:
