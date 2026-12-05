@@ -3,6 +3,7 @@ import { Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieCh
 import { BarChart3, Download, Percent, ShieldCheck, Target } from "lucide-react";
 import DashboardCard from "@/components/DashboardCard";
 
+
 const volume = [{ day: "Mon", value: 154 }, { day: "Tue", value: 182 }, { day: "Wed", value: 166 }, { day: "Thu", value: 210 }, { day: "Fri", value: 198 }, { day: "Sat", value: 168 }, { day: "Sun", value: 170 }];
 const products = [{ name: "Apple", score: 92 }, { name: "Tomato", score: 78 }, { name: "Orange", score: 96 }, { name: "Banana", score: 74 }, { name: "Potato", score: 86 }];
 const distribution = [{ name: "Fresh", value: 87, color: "#237a52" }, { name: "Review", value: 8, color: "#d3932e" }, { name: "Rejected", value: 5, color: "#c65b5b" }];
