@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { demoUser } from "@/lib/mockData";
 import type { User } from "@/lib/types";
 
+
 type AppState = { user: User; setUser: (user: User) => void; logout: () => void };
 const StateContext = createContext<AppState | null>(null);
 
