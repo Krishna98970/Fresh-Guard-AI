@@ -12,6 +12,7 @@
     "validationLoss": 0.0215,
     "trainedEpochs": 5,
     "sampleCount": 12400
+    
   },
   "hyperparameters": {
     "resolution": 256,
