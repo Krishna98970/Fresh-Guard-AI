@@ -23,6 +23,7 @@ def summary(
         db.inspections.aggregate([
             {'$match': {'warehouse_id': user['warehouse_id']}},
             {
+                
                 '$group': {
                     '_id': None,
                     'total': {'$sum': 1},
@@ -52,6 +53,7 @@ def export_csv(
     _require_role(user, 'ADMIN', 'WAREHOUSE_EMPLOYEE', 'QUALITY_MANAGER')
     rows = db.inspections.find({'warehouse_id': user['warehouse_id']}).sort('created_at', -1)
     output = StringIO()
+    
     writer = csv.writer(output)
     writer.writerow(['inspection_id', 'product', 'quality_score', 'decision', 'employee_id', 'created_at'])
     for row in rows:
