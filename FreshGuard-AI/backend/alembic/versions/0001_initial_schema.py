@@ -1,3 +1,4 @@
+
 """Create FreshGuard core tables.
 
 Revision ID: 0001_initial_schema
